@@ -142,8 +142,16 @@ def stage(dest,args,token,cfg,binary,material):
             need(b'PRIVATE KEY' not in content and b'BEGIN CERTIFICATE' in content,'Public certificate required')
             store(dest/name,content,0o644)
     settings=dict(panel=args.panel,id=args.id,port=cfg['port'],host=cfg['host'],version=args.version,sha256=args.sha256,transport='reality' if args.reality else 'tls')
+    if getattr(args,'trust',None):settings['trust']=args.trust
     store(dest/'settings.json',json.dumps(settings).encode(),0o644)
-def install(a):
+def read_token():
+    import warnings
+    need(sys.stdin.isatty(),'Interactive terminal required')
+    with warnings.catch_warnings():
+        warnings.simplefilter('error',getpass.GetPassWarning)
+        return getpass.getpass('Токен узла (скрытый ввод): ').strip()
+
+def install(a,auth=None):
     import pwd,grp
     first=a.command=='install'
     if first:
@@ -160,8 +168,10 @@ def install(a):
     verify(binary,a.sha256,a.version)
     need(bool(a.reality)!=bool(a.cert and a.key) and (not a.reality or not (a.key or a.cert or a.tls_ca)),'Choose either TLS certificate and key, or REALITY file')
     need(sys.stdin.isatty(),'Interactive terminal required')
-    token=getpass.getpass('Токен узла (скрытый ввод): ').strip()
-    cfg=authenticate(a.panel,a.id,token,a.ca)
+    if auth is None:
+        token=read_token()
+        cfg=authenticate(a.panel,a.id,token,a.ca)
+    else:token,cfg=auth
     if first:
         with socket.socket() as sock:
             sock.setsockopt(socket.SOL_SOCKET,socket.SO_REUSEADDR,1)

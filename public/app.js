@@ -161,28 +161,45 @@ function nodeRuntime(x){
  if(!x.synced)return 'Ожидает синхронизации'
  return ({idle:'Ждёт клиентов',disabled:'Остановлен',running:'Запущен',error:'Ошибка'})[x.runtime]||'Нет данных процесса'
 }
+function joinCommand(panel,id,ca,pin,generate=false){
+ const shell='set -eu; export PATH=/usr/sbin:/usr/bin:/sbin:/bin; umask 077; f=$(mktemp /var/tmp/hram.XXXXXXXX); trap "rm -f -- $f" EXIT; cat > "$f"; echo "$1  $f" | sha256sum -c -; shift; /bin/bash "$f" "$@"'
+ return "curl -qfsS --proto =https --max-filesize 1048576 --max-time 60 "+(ca?'--cacert '+ca+' ':'')+panel+"/join.sh | sudo /bin/bash -c '"+shell+"' join "+pin+" "+(generate?"generate "+id:panel+" "+id+(ca?' --ca '+ca:''))
+}
 const drafts=new Map()
 function wizard(id){
  const x=get('nodes',id)
  if(!x){dlg.close();return notify('Узел удалён')}
- const d=drafts.get(id)||{kind:'remote',panel:S.settings.public_url||(/^https:/.test(location.origin)?location.origin:''),binary:'/opt/stage/xray',cert:'/root/fullchain.pem',key:'/root/key.pem',reality:'/root/reality.json'}
+ const d=drafts.get(id)||{method:S.join_sha?'auto':'expert',kind:'remote',panel:S.settings.public_url||(/^https:/.test(location.origin)?location.origin:''),binary:'/opt/stage/xray',cert:'/root/fullchain.pem',key:'/root/key.pem',reality:'/root/reality.json'}
  drafts.set(id,d)
  const fallback=x.heartbeat&&x.heartbeat<=S.time-90?'Нет свежего сигнала. Проверьте службу, сеть и сертификат.':!x.heartbeat?'Агент ещё не отчитался. После установки обновите статус.':!x.synced?'Проверьте порт, домен и профиль на узле.':'Отчёт получен. Проверьте доступность через VPN-клиент.'
  const line=(label,key)=>field(label,key,d[key]||'','text',false)
  showWindow('Подключение · '+x.name,'<div class="node-guide" id="join"><section><b>01 / Размещение</b>'+
  selectField('Где запустить агент','kind',[{id:'remote',name:'Отдельный VPS'},{id:'local',name:'На сервере панели'}],d.kind)+'<p id="where"></p><p>'+esc(x.host)+':'+x.port+' · VLESS / '+(x.reality?'REALITY · '+esc(x.profile?.sni):'TCP / TLS')+'</p></section>'+
- '<section><b>02 / Проверенный пакет</b><p>Выполняйте команду из каталога проверенных исходников на Ubuntu 24.04 или Debian 12 x86_64. Сверьте версию и SHA-256 распакованного Xray с доверенным источником. Приватные файлы остаются на узле с правами 0600.</p><div class="form-grid">'+line('HTTPS-адрес панели','panel')+line('Свой CA панели · путь при необходимости','ca')+line('Путь к Xray','binary')+line('Версия Xray · X.Y.Z','version')+line('SHA-256 бинарника','sha')+(x.reality?line('Путь к файлу REALITY','reality'):line('Цепочка сертификатов','cert')+line('Путь к приватному ключу','key'))+'</div><p id="check" role="status"></p><pre id="command" hidden></pre><button id="copy-command" type="button" class="btn primary" disabled>Копировать команду</button><p>Токен вводится только в скрытом запросе установщика. При утрате замените его через «Управление». DNS и firewall настройте самостоятельно.</p></section>'+
+ '<section><b>02 / Подключение</b>'+selectField('Способ установки','method',[...(S.join_sha?[{id:'auto',name:'Одна команда · Xray автоматически'}]:[]),{id:'expert',name:'Вручную из исходников'}],d.method)+
+ (S.join_sha?'':'<p>В этой сборке нет подписанного комплекта. Доступен ручной способ.</p>')+
+ '<div class="form-grid">'+line('HTTPS-адрес панели','panel')+line('Свой CA панели · путь при необходимости','ca')+'</div>'+
+ '<div id="automatic"><p>Ubuntu 24.04 или Debian 12 · x86_64. Узел проверит подпись комплекта, загрузит Xray из XTLS/Xray-core и сверит хеши архива и бинарника.</p><p>'+(x.reality?'Подготовьте на узле файл /root/reality.json из шага создания профиля.':'Используются локальные сертификаты Let’s Encrypt. Если они не найдены, укажите пути в терминале.')+'</p><p>Сверьте адрес панели перед запуском. Повторите команду после замены токена.</p></div>'+
+ '<div id="expert" class="form-grid"><p class="full">Запускайте из проверенной копии исходников. Сверьте хеш распакованного Xray.</p>'+line('Путь к Xray','binary')+line('Версия Xray · X.Y.Z','version')+line('SHA-256 бинарника','sha')+(x.reality?line('Профиль REALITY','reality'):line('Цепочка сертификатов','cert')+line('Путь к приватному ключу','key'))+'</div><p id="check" role="status"></p><pre id="command" hidden></pre><button id="copy-command" type="button" class="btn primary" disabled>Копировать команду</button><p>Токен вводится только в скрытом запросе установщика. При утрате замените его через «Управление». DNS и firewall настройте самостоятельно.</p></section>'+
  '<section><b>03 / Состояние агента</b><p>'+status(x.status)+' · '+esc(nodeRuntime(x))+' · Xray '+esc(x.binary||'версия неизвестна')+'</p><p>Последний сигнал · '+(x.heartbeat?time(x.heartbeat):'нет')+'<br>Подписок · '+(x.eligible??'—')+'<br>Ревизия агента · '+esc(x.revision?.slice(0,12)||'нет')+'<br>Ревизия панели · '+esc(x.expected?.slice(0,12)||'нет')+'</p><p class="'+(x.error?'error':'hint')+'">'+esc(x.error||fallback)+'</p><pre>sudo systemctl status hramnode --no-pager</pre>'+button('Проверить статус','probe:nodes:'+id,'primary')+'</section></div>')
  const box=document.querySelector('#join'),copy=box.querySelector('#copy-command'),pre=box.querySelector('#command')
  const sync=()=>{
   for(const el of box.querySelectorAll('input,select'))d[el.name]=el.value.trim()
   box.querySelector('#where').textContent=d.kind==='local'?'Работайте на сервере панели. Выберите свободный порт, отличный от HTTPS-прокси и 4183. Агенту нужен доверенный HTTPS.':'Подключитесь по SSH к серверу узла. Проверьте доступ с него к HTTPS панели.'
-  const keys=['binary',...(x.reality?['reality']:['cert','key']),...(d.ca?['ca']:[])]
+  const auto=d.method==='auto'
+  box.querySelector('#expert').hidden=auto
+  box.querySelector('#automatic').hidden=!auto
+  const keys=auto?(d.ca?['ca']:[]):['binary',...(x.reality?['reality']:['cert','key']),...(d.ca?['ca']:[])]
   const valid=/^https:\/\/[a-zA-Z0-9.-]+(:[0-9]{1,5})?$/.test(d.panel)&&(()=>{try{return new URL(d.panel).port!=='0'}catch{return false}})()
-  const err=!valid?'Укажите адрес вида https://panel.example.org без пути.':d.kind==='local'&&[4183,Number(new URL(d.panel).port||443)].includes(Number(x.port))?'Порт совпадает с адресом панели или HTTPS-прокси. Измените порт узла.':!/^\d+\.\d+\.\d+$/.test(d.version)?'Введите версию Xray.':!/^[\da-f]{64}$/i.test(d.sha)?'Нужны 64 шестнадцатеричных знака SHA-256.':keys.some(k=>!/^\/[a-zA-Z0-9._/-]+$/.test(d[k])||d[k].split('/').includes('..'))?'Укажите абсолютные пути без пробелов и переходов вверх.':''
-  box.querySelector('#check').textContent=err||'Формат проверен. Хеш файла и соединение проверит установщик.'
+  let err=''
+  if(!valid)err='Укажите HTTPS-адрес без пути.'
+  else if(d.kind==='local'&&[4183,Number(new URL(d.panel).port||443)].includes(Number(x.port)))err='Выберите свободный порт узла, отличный от панели и HTTPS.'
+  else if(keys.some(k=>!/^\/[a-zA-Z0-9._/-]+$/.test(d[k])||d[k].split('/').includes('..')))err='Нужны абсолютные пути без пробелов и переходов вверх.'
+  else if(!auto&&!/^\d+\.\d+\.\d+$/.test(d.version))err='Введите версию Xray.'
+  else if(!auto&&!/^[\da-f]{64}$/i.test(d.sha))err='Нужны 64 знака SHA-256.'
+  else if(!/^[a-f0-9-]{36}$/.test(id)||auto&&!/^[a-f0-9]{64}$/.test(S.join_sha||''))err='Проверенный пакет недоступен.'
+  box.querySelector('#check').textContent=err||'Формат проверен. Команду запускайте в интерактивном SSH-терминале.'
   copy.disabled=pre.hidden=!!err
-  pre.textContent=err?'':'sudo /usr/bin/python3 -EBs node_setup.py install --panel '+d.panel+' --id '+id+' --version '+d.version+' --sha256 '+d.sha+keys.map(k=>' --'+k+' '+d[k]).join('')
+  pre.textContent=err?'':auto?joinCommand(d.panel,id,d.ca,S.join_sha):'sudo /usr/bin/python3 -EBs node_setup.py install --panel '+d.panel+' --id '+id+' --version '+d.version+' --sha256 '+d.sha+keys.map(k=>' --'+k+' '+d[k]).join('')
  }
  box.oninput=sync;box.onchange=sync;sync()
  copy.onclick=async()=>{try{await navigator.clipboard.writeText(pre.textContent);box.querySelector('#check').textContent='Команда скопирована'}catch{box.querySelector('#check').textContent='Выделите команду и скопируйте вручную'}}
@@ -275,7 +292,8 @@ if(entity==='nodes'){
  title=id?'Настройки узла':'Новый VPN-узел'
  fields=field('Название','name',x.name)+field('Локация','region',x.region)+field('DNS-имя узла','host',x.host)+field('Порт','port',x.port||443,'number')+
  selectField('Транспорт VLESS','transport',[{id:'tls',name:'TCP / TLS'},{id:'reality',name:'REALITY'}],x.reality?'reality':'tls')+field('Группа · пусто для всех','scope',x.scope||'','text',false)+
- '<div class="field full node-guide" id="reality-inputs"><p>На узле выполните команду из каталога сборки. Замените target.example.org на собственный TLS-сервер с ALPN h2. Укажите только три публичных значения.</p><pre>sudo /usr/bin/python3 -EBs node_setup.py generate /root/reality.json target.example.org</pre>'+
+ '<div class="field full node-guide" id="reality-inputs"><p>Укажите SNI своего TLS-сервера с ALPN h2. На узле создайте /root/reality.json. Перенесите только публичные pub и sid.</p>'+
+ (S.join_sha?'<label class="field">HTTPS панели для подготовки<input id="gen-host" value="'+esc(S.settings.public_url||location.origin)+'"></label><label class="field">Локальный CA панели · при необходимости<input id="gen-ca"></label><pre id="gen-cmd"></pre><button type="button" id="gen-copy" class="btn" disabled>Копировать команду подготовки</button>':'<p>Из каталога исходников на узле, заменив target.example.org своим SNI</p><pre>sudo /usr/bin/python3 -EBs node_setup.py generate /root/reality.json target.example.org</pre>')+
  field('SNI','sni',x.profile?.sni)+field('Публичный ключ · pub','pub',x.profile?.pub)+field('Short ID · sid','sid',x.profile?.sid)+'</div>'+
  checkbox('Узел включён','enabled',x.enabled??true)+'<p class="hint field full">Ключи и сертификаты остаются на узле. Изменение адреса, порта или профиля требует повторной настройки агента.</p>'
 }
@@ -287,6 +305,17 @@ if(f.elements.quota){f.elements.quota.min=0;f.elements.quota.step='any'};if(f.el
 if(f.elements.transport){
  const sync=()=>{const box=f.querySelector('#reality-inputs');box.hidden=f.elements.transport.value!=='reality';box.querySelectorAll('input').forEach(el=>el.disabled=box.hidden)}
  f.elements.transport.onchange=sync;sync()
+ const gen=f.querySelector('#gen-copy')
+ if(gen){
+  const out=f.querySelector('#gen-cmd')
+  const update=()=>{
+   const host=f.querySelector('#gen-host').value.trim(),ca=f.querySelector('#gen-ca').value.trim(),sni=f.elements.sni.value.trim()
+   gen.disabled=!/^https:\/\/[a-zA-Z0-9.-]+(:[0-9]{1,5})?$/.test(host)||!(/^[a-z0-9][a-z0-9.-]{0,250}\.[a-z]{2,63}$/.test(sni))||sni.includes('..')||!!ca&&(!/^\/[a-zA-Z0-9._/-]+$/.test(ca)||ca.split('/').includes('..'))||!/^[a-f0-9]{64}$/.test(S.join_sha)
+   out.textContent=gen.disabled?'Проверьте HTTPS-адрес, путь CA и SNI.':joinCommand(host,sni,ca,S.join_sha,true)
+  }
+  f.addEventListener('input',update);update()
+  gen.onclick=async()=>{try{await navigator.clipboard.writeText(out.textContent);notify('Команда скопирована')}catch{notify('Выделите команду и скопируйте вручную')}}
+ }
 }
 if(f.elements.port){f.elements.port.min=1;f.elements.port.max=65535}
 if(!id&&entity==='customers'&&f.elements.plan)f.elements.plan.addEventListener('change',()=>{let p=S.plans.find(x=>x.id===f.elements.plan.value);if(p)f.elements.expires.value=iso(S.time+p.days*day)})}

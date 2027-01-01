@@ -41,11 +41,9 @@ def unpack(data,out):
             with path.open('xb') as f:f.write(z.read(x))
 
 def sha(data):return hashlib.sha256(data).hexdigest()
-def download(work,version,pem,url):
+def verify_signature(work,pem,manifest,sig):
     key=work/'release.pem'
     key.write_bytes(pem)
-    manifest=get(url+'manifest.json',4096)
-    sig=get(url+'manifest.sig',64)
     (work/'manifest').write_bytes(manifest)
     (work/'sig').write_bytes(sig)
     der=subprocess.check_output(['openssl','pkey','-pubin','-in',str(key),'-outform','DER'])
@@ -53,6 +51,10 @@ def download(work,version,pem,url):
     result=subprocess.run(['openssl','pkeyutl','-verify','-rawin','-pubin','-inkey',str(key),
         '-in',str(work/'manifest'),'-sigfile',str(work/'sig')],capture_output=True)
     need(result.returncode==0,'Ошибка подписи Ed25519')
+
+def download(work,version,pem,url):
+    manifest=get(url+'manifest.json',4096)
+    verify_signature(work,pem,manifest,get(url+'manifest.sig',64))
     m=json.loads(manifest)
     need(m['repo']==REPO and m['format']==1 and m['file']=='panel.zip' and m['version']==version,'Подмена версии')
     size=m['size']
@@ -62,6 +64,9 @@ def download(work,version,pem,url):
     with zipfile.ZipFile(io.BytesIO(package)) as z:
         need(z.namelist().count('source.zip')==1 and z.getinfo('source.zip').file_size<=LIMIT,'Архив исходников')
         unpack(z.read('source.zip'),work/'src')
+        if 'join.sh' in z.namelist():
+            need(z.getinfo('join.sh').file_size<1024*1024,'Размер join.sh')
+            with (work/'src/join.sh').open('xb') as f:f.write(z.read('join.sh'))
     need((work/'src/VERSION').read_text().strip()==version,'Версия исходников')
     print('Подпись и SHA-256 проверены ·',version,flush=True)
 
@@ -102,6 +107,12 @@ def ask(tty,label,default=''):
 def node(tty,src,origin):
     panel=origin or ask(tty,'HTTPS-адрес панели')
     need(re.fullmatch(r'https://[a-zA-Z0-9.-]+(?::[0-9]{1,5})?',panel),'Нужен HTTPS без пути')
+    if (src/'join.sh').is_file():
+        ident=ask(tty,'UUID узла')
+        ca=ask(tty,'Путь к CA панели или Enter для системного доверия')
+        args=['/bin/bash',str(src/'join.sh'),panel,ident]
+        if ca:args+=['--ca',ca]
+        return subprocess.run(args,cwd=src,stdin=tty,check=True)
     args=[sys.executable,'-EBs','node_setup.py','install','--panel',panel]
     for field,label in [('id','UUID узла'),('binary','Абсолютный путь к Xray'),('version','Версия Xray'),('sha256','Доверенный SHA-256 Xray'),('ca','CA панели или Enter')]:
         value=ask(tty,label)
@@ -165,3 +176,26 @@ def entry(*args):
     except OSError as e:raise SystemExit('Проверьте доступ к релизу, права, место на диске и интерактивный терминал.')
     except ValueError as e:raise SystemExit(str(e))
     except Exception as e:raise SystemExit('Установка прервана · '+type(e).__name__+' · проверьте терминал, зависимости и доступ к релизу')
+
+def join_entry(pem,payload,signature):
+    import base64
+    os.umask(0o077)
+    verify=sys.argv[1:]==['verify']
+    try:
+        if not verify:
+            need(sys.platform=='linux' and os.geteuid()==0,'Требуется sudo и Linux')
+            check_os(platform.freedesktop_os_release(),platform.machine())
+            need(Path('/run/systemd/system').is_dir(),'Требуется systemd')
+            deps()
+        with tempfile.TemporaryDirectory(dir=None if verify else '/var/tmp') as d:
+            work=Path(d).resolve()
+            data=base64.b64decode(payload,validate=True)
+            verify_signature(work,pem,data,base64.b64decode(signature,validate=True))
+            unpack(data,work)
+            print('Ed25519 OK · SHA-256 PEM',sha(pem),flush=True)
+            if verify:return
+            with open('/dev/tty') as tty:
+                child=subprocess.run([sys.executable,'-EBs','node_join.py',*sys.argv[1:]],cwd=work,stdin=tty)
+                raise SystemExit(child.returncode)
+    except ValueError as e:raise SystemExit(str(e))
+    except Exception as e:raise SystemExit('Проверьте подпись, терминал и зависимости · '+type(e).__name__)

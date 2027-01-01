@@ -63,9 +63,43 @@ class NodeTests(unittest.TestCase):
         agent.runtime='idle';agent.version='26.12.22';agent.report(cfg['revision'],'')
         n=self.db.report()['nodes'][0]
         self.assertEqual(n['runtime'],'idle');self.assertTrue(n['synced'])
-        self.db.action('nodes',ident,'rotate',{})
+        new_token=self.db.action('nodes',ident,'rotate',{})['token']
         with self.assertRaises(urllib.error.HTTPError) as revoked:agent.config()
         revoked.exception.close()
+        import node_join as join
+        local=self.d/'local.json'
+        with contextlib.redirect_stdout(io.StringIO()) as output:setup.generate(local,'target.example',443)
+        self.db.change('nodes',ident,dict(name='qa',host='node.example',region='lab',enabled=True,port=8443,transport='reality',**json.loads(output.getvalue())))
+        args=types.SimpleNamespace(panel=panel,id=ident,ca=str(cert),tls_ca=None)
+        buf=io.StringIO()
+        def stage(a,auth):
+            key,remote=auth
+            self.assertNotIn(key,str(vars(a)))
+            self.assertNotIn('private',str(remote))
+            setup.stage(self.d/'fresh',a,key,remote,Path(a.binary).read_bytes(),setup.private(a.reality))
+        factory=tempfile.TemporaryDirectory
+        with contextlib.ExitStack() as stack:
+            stack.enter_context(patch.object(setup,'BASE',self.d/'unused'))
+            stack.enter_context(patch.object(join.platform,'system',return_value='Linux'))
+            stack.enter_context(patch.object(join.platform,'machine',return_value='x86_64'))
+            stack.enter_context(patch.object(join,'local_path',return_value=str(local)))
+            stack.enter_context(patch.object(join.tempfile,'TemporaryDirectory',side_effect=lambda **kw:factory(dir=self.d)))
+            stack.enter_context(patch.object(setup,'read_token',side_effect=[token,new_token]))
+            download=stack.enter_context(patch.object(join,'obtain',return_value=b'fixture'))
+            installer=stack.enter_context(patch.object(setup,'install',side_effect=stage))
+            stack.enter_context(contextlib.redirect_stdout(buf))
+            with self.assertRaises(urllib.error.HTTPError) as invalid:join.enroll(args,'pin')
+            invalid.exception.close()
+            download.assert_not_called();installer.assert_not_called()
+            join.enroll(args,'pin')
+            self.assertEqual((self.d/'fresh/private/token').read_text(),new_token)
+            self.assertEqual((self.d/'fresh/private/material').read_bytes(),local.read_bytes())
+            self.assertNotIn(new_token,buf.getvalue())
+            self.assertNotIn(json.loads(local.read_bytes())['private'],buf.getvalue())
+            client=node_agent.Client(panel,ident,new_token,cert)
+            current=client.config()
+            client.report(current['revision'],'')
+            self.assertTrue(self.db.report()['nodes'][0]['synced'])
         with self.assertRaises(ValueError):node_agent.RejectRedirect().redirect_request()
     def test_rollback(self):
         current=[]

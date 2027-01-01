@@ -144,6 +144,8 @@ class Setup:
             (self.base/'backups').mkdir(mode=0o700)
             for name in FILES:shutil.copyfile(ROOT/name,app/name)
             (app/'source.zip').write_bytes(src)
+            if (ROOT/'join.sh').is_file() and not (ROOT/'join.sh').is_symlink():
+                shutil.copyfile(ROOT/'join.sh',app/'join.sh')
             for name in ('hramctl.py','launch.py'):shutil.copyfile(ROOT/name,self.base/name)
             (self.base/'active').write_text(v)
             (self.etc/'origin').write_text(origin)

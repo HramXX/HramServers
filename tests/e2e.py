@@ -21,7 +21,13 @@ with tempfile.TemporaryDirectory() as d:
         for name,region,hostname in [('North 01','Хельсинки','north.example.invalid'),('West 01','Франкфурт','west.example.invalid'),('East 01','Варшава','east.example.invalid')]:
             s.change('nodes',None,dict(name=name,region=region,host=hostname,port=443,enabled=True))
     populate()
-    proc=subprocess.Popen([sys.executable,'server.py','--db',str(Path(d)/'qa.db'),'--port',port,'--billing-lab-key',str(key)])
+    import release,zipfile
+    signing=Path(d)/'ephemeral'
+    subprocess.run(['openssl','genpkey','-algorithm','ED25519','-out',str(signing)],check=True)
+    release.build(Path(__file__).resolve().parents[1],Path(d)/'release',signing)
+    signing.unlink()
+    with zipfile.ZipFile(Path(d)/'release/panel.zip') as package:package.extractall(Path(d)/'panel')
+    proc=subprocess.Popen([sys.executable,str(Path(d)/'panel/server.py'),'--db',str(Path(d)/'qa.db'),'--port',port,'--billing-lab-key',str(key)])
     try:
         for i in range(60):
             if proc.poll()!=None:raise RuntimeError('server exited')

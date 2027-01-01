@@ -5,6 +5,8 @@ from pathlib import Path
 from contextlib import contextmanager
 ROOT=Path(__file__).resolve().parent
 VERSION=(ROOT/"VERSION").read_text().strip()
+JOIN_FILE=ROOT/'join.sh'
+JOIN=JOIN_FILE.read_bytes() if JOIN_FILE.is_file() and not JOIN_FILE.is_symlink() and JOIN_FILE.stat().st_size<=1048576 else None
 SCHEMA="""
 PRAGMA foreign_keys=ON;
 CREATE TABLE IF NOT EXISTS referrals(customer TEXT PRIMARY KEY REFERENCES customers(id) ON DELETE CASCADE,sponsor TEXT REFERENCES customers(id) ON DELETE CASCADE);
@@ -308,6 +310,8 @@ class HTTP(http.server.BaseHTTPRequestHandler):
         if method=='GET' and path in ('/cabinet','/cabinet.js','/cabinet.css'):
             name='cabinet.html' if path=='/cabinet' else path[1:]
             return self.respond(200,(ROOT/'public'/name).read_bytes(),{'html':'text/html','js':'application/javascript','css':'text/css'}[name.split('.')[-1]])
+        if method=='GET' and path=='/join.sh' and JOIN:
+            return self.respond(200,JOIN,'application/octet-stream',{'Content-Disposition':'attachment; filename="join.sh"'})
         if method=='GET' and path in ('/source.zip','/LICENSE','/THIRD_PARTY.txt'):
             file=ROOT/path[1:]
             if path=='/source.zip':
@@ -385,6 +389,7 @@ class HTTP(http.server.BaseHTTPRequestHandler):
         if method=='GET' and path=='/api/state':
             data=access.restrict(p,s.report())
             billing.admin_state(s,p,data)
+            if JOIN and 'nodes.secret' in p.scopes:data['join_sha']=hashlib.sha256(JOIN).hexdigest()
             if p.owner:
                 with s.db() as c:data['access']=access.directory(c,p)
                 data['updates']=update_status()

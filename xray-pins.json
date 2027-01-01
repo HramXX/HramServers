@@ -1,0 +1,9 @@
+{
+  "linux-x86_64": {
+    "version": "26.12.31",
+    "size": 17227484,
+    "archive": "0bbcb82064445b3bac014f36769a5edb0450572648663980b37348c4ecd2b6dd",
+    "length": 36991100,
+    "binary": "ef3092f3fd22a027102a4bada7119a5e4741f8eccc3f182be44d30490cb8d956"
+  }
+}
