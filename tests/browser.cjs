@@ -1,6 +1,10 @@
 const base=process.env.GRID_URL||'http://127.0.0.1:4183';const {chromium}=require('playwright');const assert=require('node:assert/strict');const path=require('node:path');
 (async()=>{const browser=await chromium.launch({channel:process.env.GRID_BROWSER==='chromium'?undefined:'msedge',headless:true});const ctx=await browser.newContext({viewport:{width:1440,height:1000}});const page=await ctx.newPage();const errors=[];page.on('pageerror',e=>errors.push(e.message));const shot=name=>page.screenshot({path:path.join(__dirname,name+'.png'),fullPage:true});
 await page.goto(base+'/');await page.getByRole('heading',{name:'Вход в панель'}).waitFor();await shot('login');
+await page.locator('a[href="/source.zip"]').waitFor()
+const source=await ctx.request.get(base+'/source.zip');assert.equal(source.status(),200);assert.equal((await source.body()).subarray(0,2).toString(),'PK')
+assert.match(await (await ctx.request.get(base+'/LICENSE')).text(),/GNU AFFERO/)
+
 await page.locator('[name=login]').fill('qa');await page.locator('[name=password]').fill('wrong');await page.getByRole('button',{name:'Войти'}).click();await page.getByText('Неверные данные входа').waitFor();
 await page.locator('[name=password]').fill(process.env.GRID_PASSWORD);await page.getByRole('button',{name:'Войти'}).click();await page.getByRole('heading',{name:'Операционный центр'}).waitFor();await shot('dashboard');
 await page.getByRole('button',{name:'Клиенты',exact:true}).click();await page.getByRole('heading',{name:'Подписчики'}).waitFor();await shot('customers');

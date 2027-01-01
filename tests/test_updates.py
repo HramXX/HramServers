@@ -33,7 +33,7 @@ class Service:
                     if json.load(r)==dict(version=v,ready=True):return
             except OSError:time.sleep(.1)
         raise RuntimeError('health failed')
-OLD='1.2.0-rc.1'
+OLD='1.2.0-rc.3'
 NEW='1.2.0'
 class Updates(unittest.TestCase):
     def setUp(self):
@@ -51,7 +51,9 @@ class Updates(unittest.TestCase):
         for v in [OLD,NEW]:
             app=m.releases/v if v==OLD else b/'stage'
             (app/'public').mkdir(parents=True)
-            for file in release.FILES:shutil.copyfile(ROOT/file,app/file)
+            for file in release.SOURCE:
+                (app/file).parent.mkdir(exist_ok=True,parents=True)
+                shutil.copyfile(ROOT/file,app/file)
             (app/'VERSION').write_text(v)
         key=b/'secret'
         subprocess.run(['openssl','genpkey','-algorithm','ED25519','-out',str(key)],check=True)
@@ -80,7 +82,34 @@ class Updates(unittest.TestCase):
         self.m.s.failure='crash'
         with self.assertRaises(KeyboardInterrupt):self.m.run('update')
         self.m.recover(boot=True)
+        self.assert_recovery('миграция',True)
         self.preserved()
+    def assert_recovery(self,phase,boot):
+        s=h.read(self.m.status)
+        self.assertEqual(s['current'],OLD)
+        self.assertNotIn('available',s)
+        self.assertIn(phase,s['recovery']['reason'])
+        self.assertEqual(s['recovery']['boot'],boot)
+        self.assertGreater(s['recovery']['at'],0)
+        self.assertNotIn('SECRET',str(s))
+    def test_backup_recovery(self):
+        for boot in (False,True):
+            h.write(self.m.pending,dict(old=OLD,phase='backup',detail='SECRET'))
+            h.write(self.m.status,dict(state='Доступно',available=NEW))
+            self.m.recover(boot=boot)
+            self.assert_recovery('копирование',boot)
+            self.m.s.stop()
+            self.preserved()
+    def test_license(self):
+        self.m.run('update')
+        app=self.m.releases/NEW
+        with zipfile.ZipFile(app/'source.zip') as src:
+            self.assertEqual(set(src.namelist()),set(release.SOURCE))
+            for name in ('LICENSE','THIRD_PARTY.txt'):
+                self.assertEqual(src.read(name),(ROOT/name).read_bytes())
+                self.assertEqual((app/name).read_bytes(),src.read(name))
+        (self.b/'stage/LICENSE').write_text('changed')
+        with self.assertRaises(ValueError):release.source_zip(self.b/'stage')
     def test_success(self):
         self.assertEqual(h.latest('preview',self.get),'1.3.0-beta.2')
         self.m.run('timer');self.preserved()
@@ -115,6 +144,7 @@ class Updates(unittest.TestCase):
     def test_health(self):
         self.m.s.failure='health'
         with self.assertRaises(RuntimeError):self.m.run('update')
+        self.assert_recovery('проверка запуска',False)
         self.preserved()
     def test_migration(self):
         self.m.s.failure='migration'

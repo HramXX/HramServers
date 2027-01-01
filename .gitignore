@@ -254,3 +254,7 @@ tests/*.log
 manifest.json
 release-artifacts/
 *.pgdump
+
+# Installation/test backups
+*.removed-*
+*.private

@@ -100,8 +100,13 @@ def extract(data,target,v):
             dest=target/name
             dest.parent.mkdir(exist_ok=True)
             with dest.open('xb') as f:f.write(z.read(i))
-    for name in ('server.py','migrate.py','public/index.html','public/app.js','public/style.css','public/qrcode.js','THIRD_PARTY.txt'):
+    for name in ('server.py','migrate.py','public/index.html','public/app.js','public/style.css','public/qrcode.js','LICENSE','THIRD_PARTY.txt','source.zip'):
         require((target/name).is_file(),'Incomplete release')
+    require(hashlib.sha256((target/'LICENSE').read_bytes()).hexdigest()=='8486a10c4393cee1c25392769ddd3b2d6c242d6ec7928e1414efff7dfb2f07ef','Invalid LICENSE')
+    require((target/'THIRD_PARTY.txt').stat().st_size>0,'Empty notices')
+    with zipfile.ZipFile(target/'source.zip') as src:
+        for item in ('LICENSE','THIRD_PARTY.txt','VERSION','server.py'):
+            require(src.getinfo(item).file_size==(target/item).stat().st_size and src.read(item)==(target/item).read_bytes(),'Source mismatch')
     require((target/'VERSION').read_text().strip()==v,'Version mismatch')
 
 def command(*args,**kw):
@@ -136,22 +141,31 @@ class Manager:
         self.releases=base/'versions'
     def current(self):
         v=self.active.read_text().strip();version(v);return v
-    def recover(self,boot=False):
+    def recover(self,boot=False,failed=False):
         if not self.pending.exists():return
         b=read(self.pending)
         old=b['old'];version(old)
-        if b.get('phase')=='backup':
-            if not boot:self.s.start(old)
-            self.pending.unlink()
-            return
-        folder=self.base/'backups'/b['folder']
-        if not boot:self.s.stop()
-        self.s.restore(self.releases/old,folder/'db')
-        for name in ('settings.json','origin','release.pem'):
-            if (folder/name).exists():atomic(self.conf/name,(folder/name).read_bytes())
-        atomic(self.active,old.encode())
+        phase=b.get('phase','migration')
+        phases={'backup':'копирование','migration':'миграция','health':'проверка запуска'}
+        require(phase in phases,'Unknown phase')
+        reason=('Сбой' if failed else 'Прерывание')+' · '+phases[phase]
+        if phase!='backup':
+            require(re.fullmatch(r'[a-zA-Z0-9_-]+',b['folder']),'Invalid backup')
+            folder=self.base/'backups'/b['folder']
+            if not boot:self.s.stop()
+            self.s.restore(self.releases/old,folder/'db')
+            for name in ('settings.json','origin','release.pem'):
+                if (folder/name).exists():atomic(self.conf/name,(folder/name).read_bytes())
+            atomic(self.active,old.encode())
         if not boot:self.s.start(old)
+        cfg=read(self.conf/'settings.json')
+        stamp=int(time.time())
+        event=dict(version=old,reason=reason,at=stamp,boot=boot)
+        state=dict(channel=cfg['channel'],auto=cfg['auto'],checked=stamp,current=old,
+                   state='Восстановлено '+old+' · '+reason,recovery=event)
+        write(self.status,state)
         self.pending.unlink()
+        return state
     def apply(self,v,data):
         old=self.current()
         require(version(v)>version(old),'Downgrade blocked')
@@ -168,18 +182,23 @@ class Manager:
             self.s.snapshot(self.releases/old,folder/'db')
             for name in ('settings.json','origin','release.pem'):
                 if (self.conf/name).exists():atomic(folder/name,(self.conf/name).read_bytes(),0o600)
-            write(self.pending,dict(old=old,folder=folder.name),0o600)
+            write(self.pending,dict(old=old,folder=folder.name,phase='migration'),0o600)
             self.s.migrate(dest)
+            write(self.pending,dict(old=old,folder=folder.name,phase='health'),0o600)
             atomic(self.active,v.encode())
             self.s.start(v)
             self.pending.unlink()
         except Exception:
-            self.recover()
+            self.recovered=self.recover(failed=True)
             raise
     def run(self,action):
-        self.recover()
+        self.recovered=None
+        if self.recover():return
         cfg=read(self.conf/'settings.json')
         state=dict(channel=cfg['channel'],auto=cfg['auto'],checked=int(time.time()),state='Проверка')
+        if self.status.exists():
+            previous=read(self.status).get('recovery')
+            if previous:state['recovery']=previous
         write(self.status,state)
         try:
             key=self.conf/'release.pem'
@@ -194,7 +213,10 @@ class Manager:
                 self.apply(v,data)
                 state['state']='Установлено'
         except Exception as e:
-            state['state']='Ошибка · '+(str(e)[:100] if type(e)==ValueError else type(e).__name__)
+            if self.recovered:state=self.recovered
+            else:
+                state.pop('available',None)
+                state['state']='Ошибка · '+(str(e)[:100] if type(e)==ValueError else type(e).__name__)
             raise
         finally:write(self.status,state);print(json.dumps(state,ensure_ascii=False))
 

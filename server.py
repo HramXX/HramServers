@@ -254,6 +254,15 @@ class HTTP(http.server.BaseHTTPRequestHandler):
     def dispatch(self,method):
         path=urllib.parse.urlsplit(self.path).path
         s=self.server.store
+        if method=='GET' and path in ('/source.zip','/LICENSE','/THIRD_PARTY.txt'):
+            file=ROOT/path[1:]
+            if path=='/source.zip':
+                if file.is_file():data=file.read_bytes()
+                else:
+                    from release import source_zip
+                    data=source_zip(ROOT)
+                return self.respond(200,data,'application/zip',{'Content-Disposition':'attachment; filename="HramServers-'+VERSION+'-source.zip"'})
+            return self.respond(200,file.read_bytes(),'text/plain')
         if method=='GET' and path=='/healthz':
             with s.db() as c:ok=c.execute('SELECT count(*) FROM admin').fetchone()[0]==1
             return self.respond(200 if ok else 503,dict(version=VERSION,ready=ok))

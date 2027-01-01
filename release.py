@@ -1,14 +1,28 @@
 """Offline packaging. Run in a clean reviewed source checkout."""
 from pathlib import Path
-import sys,zipfile,subprocess,hashlib,json
+import io,sys,zipfile,subprocess,hashlib,json
 from hramctl import version,REPO
-FILES=['VERSION','server.py','migrate.py','manage.py','checkout.py','bot.py','profile_node.py','node_agent.py','THIRD_PARTY.txt']+['public/'+x for x in ('app.js','index.html','portal.html','portal.js','style.css','icon.svg','qrcode.js')]
+FILES=['VERSION','server.py','migrate.py','manage.py','checkout.py','bot.py','profile_node.py','node_agent.py','LICENSE','THIRD_PARTY.txt']+['public/'+x for x in ('app.js','index.html','portal.html','portal.js','style.css','icon.svg','qrcode.js')]
+UNITS=['hramservers.service','hramservers-recover.service','hramservers-update.service','hramservers-update.timer']
+SOURCE=FILES+['hramctl.py','launch.py','install.sh','uninstall.sh','lifecycle.py','release.py','import_db.py','README.md','QA.md','CHANGELOG.md','RELEASE.md','.gitignore','.gitattributes','.github/workflows/ci.yml']+['linux/'+f for f in ['hramctl',*UNITS]]+['tests/'+f for f in ('browser.cjs','e2e.py','test_integration.py','test_updates.py','test_lifecycle.py','xray_loopback.py')]
+def source_zip(root):
+    data=io.BytesIO()
+    if hashlib.sha256((root/'LICENSE').read_bytes()).hexdigest()!='8486a10c4393cee1c25392769ddd3b2d6c242d6ec7928e1414efff7dfb2f07ef':raise ValueError('Invalid LICENSE')
+    if not (root/'THIRD_PARTY.txt').read_bytes().strip():raise ValueError('Missing QR notice')
+    with zipfile.ZipFile(data,'w',zipfile.ZIP_DEFLATED) as z:
+        for name in sorted(SOURCE):
+            path=root/name
+            if path.resolve()!=root.resolve()/name or not path.is_file():raise ValueError(name)
+            z.write(path,name)
+    return data.getvalue()
+
 def build(root,out,key):
     v=(root/'VERSION').read_text().strip()
     version(v)
     out.mkdir()
     package=out/'panel.zip'
     with zipfile.ZipFile(package,'x',zipfile.ZIP_DEFLATED) as z:
+        z.writestr('source.zip',source_zip(root))
         for name in FILES:
             source=root/name
             if source.resolve()!=root.resolve()/name:raise ValueError('symlink')
