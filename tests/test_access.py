@@ -24,6 +24,15 @@ class Access(unittest.TestCase):
         self.owner=self.client;self.switch()
         self.req('/api/login',dict(login='worker',password=self.password))
         return r['id']
+    def test_cabinet_owner(self):
+        self.login()
+        hdr=self.key('finance.read','finance.write')
+        self.req('/api/billing',dict(op='configure',notifications=True,checkout=False),expect=403,headers=hdr)
+        self.staff()
+        self.req('/api/billing',dict(op='issue',customer=server.uid()),expect=403)
+        data=self.req('/api/state')
+        self.assertNotIn('commerce',data)
+        self.assertNotIn('orders',data)
     def test_read_matrix_and_export(self):
         self.login();p=self.plan();customer=self.customer(p);n=self.node()
         self.req('/api/ledger',dict(amount=200,customer=customer,note='book'))

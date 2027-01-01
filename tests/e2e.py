@@ -8,7 +8,8 @@ with tempfile.TemporaryDirectory() as d:
         port=str(sock.getsockname()[1])
     url='http://127.0.0.1:'+port
     password=secrets.token_urlsafe(24)
-    s=server.Store(Path(d)/'qa.db')
+    key=Path(d)/'mock.key';key.write_bytes(secrets.token_bytes(32));key.chmod(0o600)
+    s=server.Store(Path(d)/'qa.db',key.read_bytes())
     s.init('qa',password)
     def populate():
         for name,days,price,desc in [('Start',30,19900,'Базовая подписка'),('Plus',90,49900,'Три месяца'),('Year',365,149900,'Годовой доступ')]:
@@ -20,7 +21,7 @@ with tempfile.TemporaryDirectory() as d:
         for name,region,hostname in [('North 01','Хельсинки','north.example.invalid'),('West 01','Франкфурт','west.example.invalid'),('East 01','Варшава','east.example.invalid')]:
             s.change('nodes',None,dict(name=name,region=region,host=hostname,port=443,enabled=True))
     populate()
-    proc=subprocess.Popen([sys.executable,'server.py','--db',str(Path(d)/'qa.db'),'--port',port])
+    proc=subprocess.Popen([sys.executable,'server.py','--db',str(Path(d)/'qa.db'),'--port',port,'--billing-lab-key',str(key)])
     try:
         for i in range(60):
             if proc.poll()!=None:raise RuntimeError('server exited')

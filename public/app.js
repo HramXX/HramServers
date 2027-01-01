@@ -29,7 +29,7 @@ function sectionAllowed(k){
 function allowedAction(action){
  const [k,e]=action.split(':')
  if(k==='nav')return sectionAllowed(e)
- if(k==='acl')return S.me.role==='owner'
+ if(k==='cab'||k==='acl')return S.me.role==='owner'
  if(k==='batch'||k==='renew'||k==='notice')return can('customers.write')
  if(k==='subscription')return can('customers.secret')
  if(k==='setup'||k==='probe')return can('nodes.secret')
@@ -96,10 +96,10 @@ function wizard(id){
 }
 function plans(){return head(meta.plans[2],meta.plans[3],button('Создать тариф','create:plans','primary','plus'))+'<div class="grid cards">'+(S.plans.length?S.plans.map(x=>'<article class="entity-card"><div class="head"><span class="nodeicon">'+ico('plans')+'</span><span class="badge">'+x.days+' дн.</span></div><h3>'+esc(x.name)+'</h3><div class="big">'+money(x.price)+'</div><p class="muted">'+esc(x.description||'Без описания')+'</p><dl><div><dt>КЛИЕНТОВ</dt><dd>'+(can('customers.read')?S.customers.filter(c=>c.plan===x.id).length:'—')+'</dd></div><div><dt>СРОК</dt><dd>'+x.days+' дней</dd></div></dl><div class="actions">'+button('Редактировать','edit:plans:'+x.id)+button('Удалить','delete:plans:'+x.id,'danger')+'</div></article>').join(''):empty('Создайте первый тариф'))+'</div>'}
 function bills(){
- return block('Тестовые счета','Симуляция без списания и без изменения выручки',S.invoices.map(x=>'<div class="actions"><strong>'+esc(x.name)+'</strong><small class="bill-id">'+esc(x.id)+'</small><span>'+money(x.amount)+' · '+time(x.created)+'</span>'+(x.state==='open'?button('Тест оплаты','bill:test_paid:'+x.id)+button('Отменить','bill:cancelled:'+x.id):esc(x.state==='test_paid'?'Оплачен в тесте':'Отменён'))+'</div>').join('')||empty('Счетов пока нет'),button('Создать счёт','invoice'))
+ return accountOrders()+block('Тестовые счета','Ручная симуляция без списания, продления и изменения выручки',S.invoices.map(x=>'<div class="actions"><strong>'+esc(x.name)+'</strong><small class="bill-id">'+esc(x.id)+'</small><span>'+money(x.amount)+' · '+time(x.created)+'</span>'+(x.state==='open'?button('Тест оплаты','bill:test_paid:'+x.id)+button('Отменить','bill:cancelled:'+x.id):esc(x.state==='test_paid'?'Оплачен в тесте':'Отменён'))+'</div>').join('')||empty('Счетов пока нет'),button('Создать счёт','invoice'))
 }
 function ledger(){return head(meta.ledger[2],meta.ledger[3],button('Записать поступление','create:ledger','primary','plus'))+'<div class="grid stats">'+metric('Всего поступлений',money(tally().revenue),'Сумма ручного журнала','money')+metric('Операций',S.ledger.length,'Записи неизменяемы','audit')+'</div>'+bills()+block('Реестр','Поступления, внесённые администратором',S.ledger.length?'<div class="table-wrap"><table><thead><tr><th>КЛИЕНТ</th><th>СУММА</th><th>ДАТА</th><th>ПРИМЕЧАНИЕ</th></tr></thead><tbody>'+S.ledger.map(x=>'<tr><td>'+esc(x.customer_name)+'</td><td class="lime">'+money(x.amount)+'</td><td>'+time(x.created)+'</td><td>'+esc(x.note)+'</td></tr>').join('')+'</tbody></table></div>':empty('Поступлений пока нет'))}
-function settings(){const u=S.updates,r=u.recovery;return block('Обновления · '+S.version,esc(u.channel)+' · '+(u.auto?'Автоустановка':'Вручную'),'<p>'+esc(u.state)+' '+esc(u.available||'')+'</p><p class="hint">'+(u.checked?esc(time(u.checked)):'')+'</p>'+(r?'<p>Последнее восстановление · '+esc(r.version)+' · '+esc(r.reason)+' · '+esc(time(r.at))+'</p>':'')+'<p>Проверка через SSH · <code>sudo hramctl check</code><br>Установка · <code>sudo hramctl update</code></p>')+head(meta.settings[2],meta.settings[3])+ '<div class="grid settings-columns">'+block('Рабочая область','Параметры ссылок и отображения','<form id="settings-form" class="stack">'+field('Название','company',S.settings.company)+field('Публичный HTTPS-адрес','public_url',S.settings.public_url,'url',false)+'<p class="hint">Указывается только после настройки HTTPS на сервере. Локальный адрес используется для тестов.</p><div class="actions"><button class="btn primary" type="submit">Сохранить</button></div><div id="settings-error"></div></form>')+block('Защита','Функции этой сборки','<div class="stack"><span class="badge green">Хеширование паролей PBKDF2</span><span class="badge green">Сессии с HttpOnly и SameSite</span><span class="badge blue">Уникальные ключи подписок и узлов</span><p class="hint">Перед внешним запуском требуется HTTPS-прокси, резервное копирование базы и проверка реальных VPN-узлов.</p></div>')+'</div>'}
+function settings(){const u=S.updates,r=u.recovery;return commerce()+block('Обновления · '+S.version,esc(u.channel)+' · '+(u.auto?'Автоустановка':'Вручную'),'<p>'+esc(u.state)+' '+esc(u.available||'')+'</p><p class="hint">'+(u.checked?esc(time(u.checked)):'')+'</p>'+(r?'<p>Последнее восстановление · '+esc(r.version)+' · '+esc(r.reason)+' · '+esc(time(r.at))+'</p>':'')+'<p>Проверка через SSH · <code>sudo hramctl check</code><br>Установка · <code>sudo hramctl update</code></p>')+head(meta.settings[2],meta.settings[3])+ '<div class="grid settings-columns">'+block('Рабочая область','Параметры ссылок и отображения','<form id="settings-form" class="stack">'+field('Название','company',S.settings.company)+field('Публичный HTTPS-адрес','public_url',S.settings.public_url,'url',false)+'<p class="hint">Указывается только после настройки HTTPS на сервере. Локальный адрес используется для тестов.</p><div class="actions"><button class="btn primary" type="submit">Сохранить</button></div><div id="settings-error"></div></form>')+block('Защита','Функции этой сборки','<div class="stack"><span class="badge green">Хеширование паролей PBKDF2</span><span class="badge green">Сессии с HttpOnly и SameSite</span><span class="badge blue">Уникальные ключи подписок и узлов</span><p class="hint">Перед внешним запуском требуется HTTPS-прокси, резервное копирование базы и проверка реальных VPN-узлов.</p></div>')+'</div>'}
 function accessScreen(){
  const {staff,keys,sessions}=S.access
  const permissions=a=>'<div class="perm-list">'+a.map(k=>'<span>'+esc(scopeLabels[k])+'</span>').join('')+'</div>'
@@ -186,11 +186,11 @@ if(f.elements.transport){
 }
 if(f.elements.port){f.elements.port.min=1;f.elements.port.max=65535}
 if(!id&&entity==='customers'&&f.elements.plan)f.elements.plan.addEventListener('change',()=>{let p=S.plans.find(x=>x.id===f.elements.plan.value);if(p)f.elements.expires.value=iso(S.time+p.days*day)})}
-function detail(entity,id){const x=get(entity,id);if(!x)return;if(entity==='customers')showWindow(x.name,'<div class="actions">'+status(x.status)+'<span class="badge">До '+date(x.expires)+'</span><span class="badge">'+esc(can('plans.read')?x.plan_name||'Без тарифа':'—')+'</span></div><p class="hint">'+esc((x.team?x.team+' · ':'')+(x.email||'Email не задан'))+'</p><p>'+(can('stats.read')?'Приглашено · '+x.invites+'<br>':'')+esc(x.note||'Примечаний нет')+'</p><div class="actions"><span class="badge">↑ '+(can('stats.read')?volume(x.up):'—')+'</span><span class="badge">↓ '+(can('stats.read')?volume(x.down):'—')+'</span></div><div class="actions">'+button('Ссылка подписки','subscription:customers:'+id,'primary','copy')+button('Продлить','renew:customers:'+id)+button('Редактировать','edit:customers:'+id)+button(x.enabled?'Приостановить':'Возобновить','toggle:customers:'+id)+button('Заменить ключи','rotate:customers:'+id)+button('Удалить','delete:customers:'+id,'danger')+'</div>');
+function detail(entity,id){const x=get(entity,id);if(!x)return;if(entity==='customers')showWindow(x.name,cabinetAccess(x)+'<div class="actions">'+status(x.status)+'<span class="badge">До '+date(x.expires)+'</span><span class="badge">'+esc(can('plans.read')?x.plan_name||'Без тарифа':'—')+'</span></div><p class="hint">'+esc((x.team?x.team+' · ':'')+(x.email||'Email не задан'))+'</p><p>'+(can('stats.read')?'Приглашено · '+x.invites+'<br>':'')+esc(x.note||'Примечаний нет')+'</p><div class="actions"><span class="badge">↑ '+(can('stats.read')?volume(x.up):'—')+'</span><span class="badge">↓ '+(can('stats.read')?volume(x.down):'—')+'</span></div><div class="actions">'+button('Ссылка подписки','subscription:customers:'+id,'primary','copy')+button('Продлить','renew:customers:'+id)+button('Редактировать','edit:customers:'+id)+button(x.enabled?'Приостановить':'Возобновить','toggle:customers:'+id)+button('Заменить ключи','rotate:customers:'+id)+button('Удалить','delete:customers:'+id,'danger')+'</div>');
 else showWindow(x.name,'<div class="actions">'+status(x.status)+'<span class="badge">'+esc(x.region)+'</span></div><p>'+esc(x.host)+':'+x.port+'</p><p class="hint">ID: '+esc(x.id)+'<br>Сигнал: '+(x.heartbeat?time(x.heartbeat):'не получен')+'<br>Ревизия: '+esc(x.revision||'—')+'</p><div class="actions">'+button('Изменить параметры','edit:nodes:'+id)+button('Новый токен','rotate:nodes:'+id)+button(x.enabled?'Отключить':'Включить','toggle:nodes:'+id)+button('Удалить','delete:nodes:'+id,'danger')+'</div>')}
 function showSecret(title,secret,id=''){showWindow(title,'<p class="hint">Сохраните токен до перехода к инструкции. После закрытия этого окна его нельзя посмотреть снова.</p>'+(id?'<p class="hint">ID узла: '+esc(id)+'</p>':'')+'<pre class="token">'+esc(secret)+'</pre><div class="actions">'+button('Копировать','copy-secret','primary','copy')+(id?button('К инструкции','setup:nodes:'+id):'')+'</div>');secretValue=secret}
 function confirmAction(title,text,entity,id,action){showWindow(title,'<p>'+esc(text)+'</p>',async()=>{const r=await api('/api/'+entity+'/'+id+'/'+action,{});await load();notify('Операция выполнена');if(r.token)showSecret('Новый токен узла',r.token,id);else dlg.close()},'Подтвердить')}
-async function handle(a){const [k,e,id]=a.split(':');if(!allowedAction(a))return notify('Недостаточно прав');if(k==='acl')return accessAction(e,id);if(k==='notice')return notice(id);if(k==='copy-notice'){await navigator.clipboard.writeText(document.querySelector('#notice-text').textContent);return notify('Текст скопирован')}if(k==='setup')return wizard(id);if(k==='probe'){await load();return wizard(id)}if(k==='invoice'){
+async function handle(a){const [k,e,id]=a.split(':');if(!allowedAction(a))return notify('Недостаточно прав');if(k==='cab')return cabinetAction(e,id);if(k==='acl')return accessAction(e,id);if(k==='notice')return notice(id);if(k==='copy-notice'){await navigator.clipboard.writeText(document.querySelector('#notice-text').textContent);return notify('Текст скопирован')}if(k==='setup')return wizard(id);if(k==='probe'){await load();return wizard(id)}if(k==='invoice'){
  showWindow('Тестовый счёт',selectField('Клиент','customer',S.customers)+field('Рубли','amount',100,'number'),async f=>{
  await api('/api/invoices',{customer:f.elements.customer.value,amount:Math.round(Number(f.elements.amount.value)*100)})
  dlg.close();await load()})
@@ -223,3 +223,29 @@ function startRefresh(){clearInterval(refreshTimer);refreshTimer=setInterval(asy
 load().then(startRefresh).catch(e=>{login();if(e.status!==401)notify('Панель недоступна')});
 
 
+
+function cabinetAccess(x){
+ if(!S.commerce)return ''
+ return '<div class="actions">'+(x.cabinet_until?'Кабинет до '+time(x.cabinet_until)+button('Отозвать код','cab:revoke:'+x.id):'Кабинет не подключён')+button('Выдать код кабинета','cab:issue:'+x.id)+'</div>'
+}
+function commerce(){
+ const c=S.commerce
+ return block('Личный кабинет',c.checkout?'Тестовый стенд · без списаний':'Оплата недоступна','<p>Уведомления внутри кабинета '+(c.notifications?'разрешены':'выключены')+'</p>'+button('Настроить кабинет','cab:configure'))
+}
+function accountOrders(){
+ if(!S.orders)return ''
+ const states={paid:'Подтверждён',pending:'Ожидает',cancelled:'Отменён',invalidated:'Условия изменились',expired:'Истёк',failed:'Ошибка'}
+ return block('Счета кабинета','Последние 200 · тестовый режим',S.orders.map(o=>'<p>'+esc(o.customer_name)+' · '+esc(o.title)+' · '+money(o.amount)+' · '+esc(states[o.state]||o.state)+'<br><small class="bill-id">'+esc(o.id)+' · '+time(o.created)+'</small></p>').join('')||empty('Счетов пока нет'))
+}
+function cabinetAction(op,customer){
+ const c=S.commerce
+ if(op==='configure')return showWindow('Кабинет',checkbox('Разрешить локальные уведомления по согласию','alerts',c.notifications)+(c.lab?checkbox('Включить тестовые счета без списаний','checkout',c.checkout):'<p>Платёжный провайдер не подключён.</p>')+'<p>Отключение уведомлений сбросит согласия. Отключение счетов отменит открытые заказы.</p>',async f=>{
+ await api('/api/billing',{op,checkout:!!f.elements.checkout?.checked,notifications:f.elements.alerts.checked});dlg.close();await load()
+ })
+ showWindow(op==='issue'?'Выдать код кабинета':'Отозвать код','<p>Старый код, согласие и сессия будут отозваны. Открытый счёт будет отменён.</p>',async()=>{
+ const r=await api('/api/billing',{op,customer});await load()
+ if(!r.code){dlg.close();return notify('Доступ отозван')}
+ showWindow('Код кабинета','<p>Сохраните код сейчас и передайте безопасным способом. Вход через /cabinet до '+time(r.expires)+'.</p><pre class="token">'+esc(r.code)+'</pre>'+button('Копировать','copy-secret','primary','copy'))
+ secretValue=r.code
+ },'Подтвердить')
+}

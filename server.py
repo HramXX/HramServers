@@ -1,5 +1,5 @@
 """HramServers control plane. Independent implementation; Python standard library."""
-import access
+import billing,access
 import argparse, base64, datetime as dt, hashlib, hmac, http.cookies, http.server, json, os, re, secrets, sqlite3, time, urllib.parse, uuid
 from pathlib import Path
 from contextlib import contextmanager
@@ -46,11 +46,18 @@ def host(v):
     if not re.fullmatch(r'[a-z0-9](?:[a-z0-9.-]*[a-z0-9])?',v) or '..' in v or '.' not in v: raise ValueError('Укажите публичное DNS-имя для TLS')
     return v
 class Store:
-    def __init__(self,path):
+    def __init__(self,path,lab_key=None):
         self.path=path
+        self.lab_key=lab_key
+        fresh=not Path(path).exists()
+        if lab_key and not fresh:
+            with self.db() as c:
+                if not c.execute("SELECT 1 FROM sqlite_master WHERE name='commerce'").fetchone():raise billing.Fault(403,'Только новая тестовая БД')
+                billing.bind(c,lab_key,False)
         with self.db() as c:
-            c.executescript(SCHEMA+access.SCHEMA)
+            c.executescript(SCHEMA+access.SCHEMA+billing.SCHEMA)
             c.execute("BEGIN IMMEDIATE")
+            billing.bind(c,lab_key,fresh)
             access.migrate(c)
             for table,column,kind in [('customers','team',"TEXT DEFAULT ''"),('customers','quota','INTEGER DEFAULT 0'),('nodes','scope',"TEXT DEFAULT ''")]:
                 if column not in [row[1] for row in c.execute(f"PRAGMA table_info({table})")]:
@@ -296,6 +303,11 @@ class HTTP(http.server.BaseHTTPRequestHandler):
     def dispatch(self,method):
         path=urllib.parse.urlsplit(self.path).path
         s=self.server.store
+        if path.startswith('/api/cabinet') or path=='/api/hooks/stripe-test':
+            return billing.handle(self,path,method,s)
+        if method=='GET' and path in ('/cabinet','/cabinet.js','/cabinet.css'):
+            name='cabinet.html' if path=='/cabinet' else path[1:]
+            return self.respond(200,(ROOT/'public'/name).read_bytes(),{'html':'text/html','js':'application/javascript','css':'text/css'}[name.split('.')[-1]])
         if method=='GET' and path in ('/source.zip','/LICENSE','/THIRD_PARTY.txt'):
             file=ROOT/path[1:]
             if path=='/source.zip':
@@ -359,6 +371,11 @@ class HTTP(http.server.BaseHTTPRequestHandler):
             if p.role=='api':raise access.Forbidden()
             if method=='POST':self.body()
             return self.respond(200,{'role':p.role})
+        if method=='POST' and path=='/api/billing':
+            access.only_owner(p)
+            body=self.body()
+            with s.db() as c:result=billing.admin(s,c,p,body)
+            return self.respond(200,result)
         if path=='/api/access':
             access.only_owner(p)
             body=self.body() if method=='POST' else None
@@ -367,6 +384,7 @@ class HTTP(http.server.BaseHTTPRequestHandler):
             return self.respond(200,result)
         if method=='GET' and path=='/api/state':
             data=access.restrict(p,s.report())
+            billing.admin_state(s,p,data)
             if p.owner:
                 with s.db() as c:data['access']=access.directory(c,p)
                 data['updates']=update_status()
@@ -444,6 +462,7 @@ class HTTP(http.server.BaseHTTPRequestHandler):
         return self.respond(404,{'error':'Не найдено'})
     def handle_method(self,method):
         try:self.dispatch(method)
+        except billing.Fault as e:self.respond(e.status,{'error':e.text})
         except access.Forbidden:self.respond(403,{'error':'Недостаточно прав'})
         except access.Unauthorized:self.respond(401,{'error':'Войдите в систему'})
         except (TypeError,KeyError,json.JSONDecodeError):self.respond(400,{'error':'Проверьте значения полей'})
@@ -454,7 +473,15 @@ class HTTP(http.server.BaseHTTPRequestHandler):
     def do_POST(self):self.handle_method('POST')
 def serve(store,port=4183,origin=''):
     import threading
-    srv=http.server.ThreadingHTTPServer(('127.0.0.1',port),HTTP)
+    if store.lab_key and origin:raise ValueError('Тестовый адаптер только для локального стенда')
+    class Panel(http.server.ThreadingHTTPServer):
+        last_tick=0
+        def service_actions(self):
+            if time.monotonic()-self.last_tick>=60:
+                self.last_tick=time.monotonic()
+                try:billing.tick(self.store)
+                except sqlite3.Error:print('Reminder cycle failed',flush=True)
+    srv=Panel(('127.0.0.1',port),HTTP)
     srv.store=store;srv.origin=origin;srv.attempts={};srv.login_lock=threading.Lock()
     return srv
 def main():
@@ -462,7 +489,10 @@ def main():
     p=argparse.ArgumentParser(description='HramServers')
     p.add_argument('--db',default=str(ROOT/'hram.sqlite3'));p.add_argument('--port',type=int,default=4183);p.add_argument('--origin',default='')
     p.add_argument('--init',action='store_true');p.add_argument('--login',default='admin')
-    a=p.parse_args();s=Store(a.db)
+    p.add_argument('--billing-lab-key')
+    a=p.parse_args()
+    try:s=Store(a.db,billing.read_key(a.billing_lab_key) if a.billing_lab_key else None)
+    except billing.Fault as e:raise SystemExit(e.text)
     if a.init:
         password=getpass.getpass('Новый пароль: ')
         if password!=password.strip() or len(password)>256 or password!=getpass.getpass('Повторите пароль: '):raise SystemExit('Пароли не совпадают или содержат пробелы по краям')

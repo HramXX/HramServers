@@ -12,6 +12,9 @@ def transfer(source,target,login,password):
         migrate.work('migrate',db)
         s=server.Store(db)
         with s.db() as c:
+            c.execute('DELETE FROM cabinet')
+            c.execute("UPDATE orders SET state='cancelled' WHERE state='pending'")
+            c.execute('UPDATE commerce SET checkout=0,notifications=0,lab=NULL')
             c.execute('DELETE FROM viewers')
             c.execute('DELETE FROM api_keys')
             c.execute('DELETE FROM web_sessions')

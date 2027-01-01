@@ -14,6 +14,7 @@ def snapshot(source,target):
         if dst.execute("SELECT 1 FROM sqlite_master WHERE name='web_sessions'").fetchone():dst.execute('DELETE FROM web_sessions')
         dst.execute('DELETE FROM readonly_sessions') if dst.execute("SELECT 1 FROM sqlite_master WHERE name='readonly_sessions'").fetchone() else None
         if dst.execute("SELECT 1 FROM sqlite_master WHERE name='api_keys'").fetchone():dst.execute("DELETE FROM api_keys")
+        if dst.execute("SELECT 1 FROM sqlite_master WHERE name='cabinet_sessions'").fetchone():dst.execute('DELETE FROM cabinet_sessions')
         dst.commit()
     finally:src.close();dst.close()
 
