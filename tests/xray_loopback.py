@@ -1,0 +1,111 @@
+import os,sys,ssl,subprocess,tempfile,time,socket,threading,urllib.request,urllib.error,json,http.server,http.cookiejar,base64
+from pathlib import Path
+sys.path.insert(0,str(Path(__file__).resolve().parents[1]))
+import server,node_agent
+def port():
+    with socket.socket() as s:s.bind(('127.0.0.1',0));return s.getsockname()[1]
+def recv_exact(s,n):
+    out=b''
+    while len(out)<n:
+        part=s.recv(n-len(out))
+        if not part:raise OSError('socket closed')
+        out+=part
+    return out
+def fetch_socks(socks,target):
+    with socket.create_connection(('127.0.0.1',socks),timeout=4) as s:
+        s.settimeout(12);s.sendall(b'\x05\x01\x00');assert recv_exact(s,2)==b'\x05\x00'
+        s.sendall(b'\x05\x01\x00\x01'+socket.inet_aton('127.0.0.1')+target.to_bytes(2,'big'))
+        h=recv_exact(s,4)
+        if h[1]!=0:raise OSError('SOCKS connection refused')
+        if h[3]==1:recv_exact(s,6)
+        elif h[3]==4:recv_exact(s,18)
+        elif h[3]==3:recv_exact(s,recv_exact(s,1)[0]+2)
+        s.sendall(b'GET / HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n')
+        b=b''
+        while True:
+            x=s.recv(8192)
+            if not x:break
+            b+=x
+            if b'HRAM_TUNNEL_OK' in b:break
+        if b'HRAM_TUNNEL_OK' not in b:raise OSError('origin response missing')
+        return b
+class Origin(http.server.BaseHTTPRequestHandler):
+    def do_GET(self):
+        self.send_response(200);self.send_header('Content-Length','14');self.end_headers();self.wfile.write(b'HRAM_TUNNEL_OK')
+    def log_message(self,*a):pass
+def main():
+    binary=sys.argv[1];openssl=sys.argv[2]
+    with tempfile.TemporaryDirectory() as tmp:
+        d=Path(tmp);cert=d/'cert.pem';key=d/'key.pem'
+        subprocess.run([openssl,'req','-x509','-newkey','rsa:2048','-sha256','-nodes','-days','1','-subj','/CN=localhost','-addext','subjectAltName=DNS:localhost,IP:127.0.0.1','-keyout',str(key),'-out',str(cert)],check=True,capture_output=True)
+        s=server.Store(d/'data.sqlite3');s.init('admin','isolated-qa-pass')
+        origin=http.server.ThreadingHTTPServer(('127.0.0.1',0),Origin);threading.Thread(target=origin.serve_forever,daemon=True).start()
+        vpnport,socksport=port(),port()
+        # Test-only explicit firewall exception, restricted to the temporary local HTTP origin.
+        original_render=node_agent.render_config
+        def local_render(*args,**kwargs):
+            cfg=original_render(*args,**kwargs)
+            cfg['outbounds'][0]['settings']={'firewall':[{'action':'allow','network':'tcp','ip':['127.0.0.1/32'],'port':str(origin.server_port)},{'action':'block'}]}
+            return cfg
+        node_agent.render_config=local_render
+        n=s.change('nodes',None,dict(name='QA',region='loopback',host='localhost.localdomain',port=vpnport,enabled=True))
+        c=s.change('customers',None,dict(name='QA',email='',plan=None,expires=server.now()+1000,enabled=True,note=''))
+        srv=server.serve(s,0)
+        ctx=ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER);ctx.set_alpn_protocols(['h2','http/1.1']) if '--reality' in sys.argv else None;ctx.load_cert_chain(cert,key);srv.socket=ctx.wrap_socket(srv.socket,server_side=True)
+        srv.origin='https://localhost:'+str(srv.server_port)
+        threading.Thread(target=srv.serve_forever,daemon=True).start()
+        os.environ['SSL_CERT_FILE']=str(cert)
+        # Install a process-local HTTPS handler trusting only the test certificate.
+        urllib.request.install_opener(urllib.request.build_opener(urllib.request.HTTPSHandler(context=ssl.create_default_context(cafile=str(cert)))))
+        agent=node_agent.Client(srv.origin,n['id'],n['token']);p=agent.config();assert len(p['users'])==1
+        prefix='reality-' if '--reality' in sys.argv else '';log=open(Path(__file__).parent/(prefix+'xray-server.log'),'wb');clog=open(Path(__file__).parent/(prefix+'xray-client.log'),'wb');runner=node_agent.Runner(binary,cert,key,d/'runtime',listen='127.0.0.1',log=log);client=None
+        try:
+            if '--reality' in sys.argv:
+                import profile_node
+                private,pub=[line.split(':',1)[1].strip() for line in subprocess.check_output([binary,'x25519'],text=True).splitlines()[:2]]
+                runner.reality=dict(sni='local.example',private=private,pub=pub,sid='1234567812345678',target='127.0.0.1:'+str(srv.server_port))
+                profile_node.set_profile(s.path,n['id'],'local.example',pub,'1234567812345678')
+                p=agent.config()
+            runner.apply(p);agent.report(p['revision'],'');assert s.report()['nodes'][0]['status']=='online'
+            assert runner.proc and runner.proc.poll() is None
+            clientcfg={'log':{'loglevel':'debug'},'inbounds':[{'port':socksport,'listen':'127.0.0.1','protocol':'socks','settings':{'auth':'noauth'}}],
+                'outbounds':[{'protocol':'vless','settings':{'address':'127.0.0.1','port':vpnport,'id':p['users'][0]['id'],'encryption':'none'},
+                'streamSettings':{'network':'raw','security':'tls','tlsSettings':{'serverName':'localhost','certificates':[{'usage':'verify','certificateFile':str(cert)}]}}}]}
+            if runner.reality:
+                clientcfg['outbounds'][0]['streamSettings']=dict(network='raw',security='reality',realitySettings=dict(serverName='local.example',password=pub,shortId=runner.reality['sid'],fingerprint='chrome'))
+            cp=d/'client.json';cp.write_text(json.dumps(clientcfg))
+            r=subprocess.run([binary,'run','-test','-config',str(cp)],capture_output=True,timeout=20)
+            if r.returncode:raise RuntimeError('client config: '+r.stdout.decode(errors='replace')+r.stderr.decode(errors='replace'))
+            client=subprocess.Popen([binary,'run','-config',str(cp)],stdout=clog,stderr=clog);time.sleep(.7)
+            fetch_socks(socksport,origin.server_port);print('PASS: authenticated VLESS',clientcfg['outbounds'][0]['streamSettings']['security']);time.sleep(.4);runner.flush(agent,p['revision'],'');usage=s.report()['customers'][0];assert usage['up']>0 and usage['down']>0,usage;runner.flush(agent,p['revision'],'');repeat=s.report()['customers'][0];assert (repeat['up'],repeat['down'])==(usage['up'],usage['down']);print('PASS: real Xray traffic counters, repeated snapshot not double-counted',usage['up'],usage['down'])
+            with s.db() as db:db.execute('UPDATE customers SET quota=? WHERE id=?',(sum([usage['up'],usage['down']]),c['id']))
+            p=agent.config();assert not p['users'];runner.apply(p)
+            try:fetch_socks(socksport,origin.server_port)
+            except (OSError,TimeoutError):print('PASS: traffic quota enforced')
+            else:raise AssertionError('quota')
+            with s.db() as db:db.execute('UPDATE customers SET quota=0')
+            runner.apply(agent.config())
+            if runner.reality:
+                client.terminate();client.wait(timeout=10)
+                client=subprocess.Popen([binary,'run','-config',str(cp)],stdout=clog,stderr=clog);time.sleep(.8)
+            fetch_socks(socksport,origin.server_port)
+            s.action('customers',c['id'],'toggle',{});p=agent.config();assert p['users']==[];runner.apply(p);agent.report(p['revision'],'')
+            try:fetch_socks(socksport,origin.server_port)
+            except (OSError,TimeoutError):print('PASS: revoked customer cannot access origin')
+            else:raise AssertionError('Access remained after revocation')
+            s.action('customers',c['id'],'toggle',{});runner.apply(agent.config());fetch_socks(socksport,origin.server_port);print('PASS: access restored after renewal activation')
+            s.action('customers',c['id'],'rotate',{});runner.apply(agent.config())
+            try:fetch_socks(socksport,origin.server_port)
+            except (OSError,TimeoutError):print('PASS: old credential fails after rotation')
+            else:raise AssertionError('Old credential was accepted')
+        finally:
+            runner.stop()
+            if client:
+                client.terminate();client.wait(timeout=10)
+            srv.shutdown();srv.server_close();origin.shutdown();origin.server_close();log.close();clog.close()
+if __name__=='__main__':main()
+
+
+
+
+

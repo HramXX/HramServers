@@ -1,0 +1,356 @@
+"""HramServers control plane. Independent implementation; Python standard library."""
+import argparse, base64, datetime as dt, hashlib, hmac, http.cookies, http.server, json, os, re, secrets, sqlite3, time, urllib.parse, uuid
+from pathlib import Path
+from contextlib import contextmanager
+ROOT=Path(__file__).resolve().parent
+SCHEMA="""
+PRAGMA foreign_keys=ON;
+CREATE TABLE IF NOT EXISTS referrals(customer TEXT PRIMARY KEY REFERENCES customers(id) ON DELETE CASCADE,sponsor TEXT REFERENCES customers(id) ON DELETE CASCADE);
+CREATE TABLE IF NOT EXISTS reality(node TEXT PRIMARY KEY REFERENCES nodes(id) ON DELETE CASCADE,sni TEXT,pub TEXT,sid TEXT);
+CREATE TABLE IF NOT EXISTS viewers(login TEXT PRIMARY KEY,salt TEXT,password TEXT);
+CREATE TABLE IF NOT EXISTS readonly_sessions(digest TEXT PRIMARY KEY REFERENCES sessions(digest) ON DELETE CASCADE,login TEXT REFERENCES viewers(login) ON DELETE CASCADE);
+CREATE TABLE IF NOT EXISTS invoices(id TEXT PRIMARY KEY,customer TEXT REFERENCES customers(id) ON DELETE SET NULL,name TEXT,amount INTEGER,created INTEGER,state TEXT);
+CREATE TABLE IF NOT EXISTS admin(id INTEGER PRIMARY KEY CHECK(id=1), login TEXT UNIQUE NOT NULL, salt TEXT NOT NULL, password TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS sessions(digest TEXT PRIMARY KEY, expires INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS plans(id TEXT PRIMARY KEY, name TEXT UNIQUE NOT NULL, days INTEGER NOT NULL, price INTEGER NOT NULL, description TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS customers(id TEXT PRIMARY KEY,name TEXT NOT NULL, email TEXT NOT NULL, plan TEXT REFERENCES plans(id), expires INTEGER NOT NULL, enabled INTEGER NOT NULL, secret TEXT UNIQUE NOT NULL, credential TEXT UNIQUE NOT NULL, note TEXT NOT NULL, created INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS nodes(id TEXT PRIMARY KEY,name TEXT NOT NULL,region TEXT NOT NULL,host TEXT NOT NULL,port INTEGER NOT NULL,enabled INTEGER NOT NULL,token_hash TEXT NOT NULL, heartbeat INTEGER DEFAULT 0,revision TEXT DEFAULT '',error TEXT DEFAULT '',UNIQUE(host,port));
+CREATE TABLE IF NOT EXISTS ledger(id TEXT PRIMARY KEY,customer TEXT REFERENCES customers(id) ON DELETE SET NULL,customer_name TEXT NOT NULL,amount INTEGER NOT NULL,note TEXT NOT NULL,created INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS audit(id INTEGER PRIMARY KEY AUTOINCREMENT, action TEXT NOT NULL, description TEXT NOT NULL, created INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS settings(key TEXT PRIMARY KEY,value TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS traffic(node TEXT NOT NULL,run TEXT NOT NULL,customer TEXT NOT NULL,up INTEGER NOT NULL,down INTEGER NOT NULL,PRIMARY KEY(node,run,customer));
+"""
+def now(): return int(time.time())
+def uid(): return str(uuid.uuid4())
+def digest(s): return hashlib.sha256(s.encode()).hexdigest()
+def password_hash(password,salt): return hashlib.pbkdf2_hmac('sha256',password.encode(),bytes.fromhex(salt),600000).hex()
+def token(): return secrets.token_urlsafe(32)
+def clean(v,n=120,required=True):
+    if not isinstance(v,str): raise ValueError('Ожидается текст')
+    v=v.strip()
+    if (required and not v) or len(v)>n or any(ord(c)<32 and c not in '\n\t' for c in v): raise ValueError('Некорректное текстовое поле')
+    return v
+def integer(v,lo,hi):
+    if type(v) is not int or not lo<=v<=hi: raise ValueError('Число вне допустимого диапазона')
+    return v
+def flag(v):
+    if type(v) is not bool: raise ValueError('Ожидается переключатель')
+    return int(v)
+def host(v):
+    v=clean(v,253).lower()
+    if not re.fullmatch(r'[a-z0-9](?:[a-z0-9.-]*[a-z0-9])?',v) or '..' in v or '.' not in v: raise ValueError('Укажите публичное DNS-имя для TLS')
+    return v
+class Store:
+    def __init__(self,path):
+        self.path=path
+        with self.db() as c:
+            c.executescript(SCHEMA)
+            c.execute("BEGIN IMMEDIATE")
+            for table,column,kind in [('customers','team',"TEXT DEFAULT ''"),('customers','quota','INTEGER DEFAULT 0'),('nodes','scope',"TEXT DEFAULT ''")]:
+                if column not in [row[1] for row in c.execute(f"PRAGMA table_info({table})")]:
+                    c.execute(f"ALTER TABLE {table} ADD COLUMN {column} {kind} NOT NULL")
+            c.execute("CREATE INDEX IF NOT EXISTS by_customer ON traffic(customer)")
+            c.execute("""CREATE VIEW IF NOT EXISTS eligible AS SELECT * FROM customers
+                WHERE enabled=1 AND (quota=0 OR quota>(SELECT COALESCE(SUM(up+down),0) FROM traffic WHERE customer=customers.id))""")
+            c.execute("INSERT OR IGNORE INTO settings VALUES('company','HramServers')")
+            c.execute("INSERT OR IGNORE INTO settings VALUES('public_url','')")
+    @contextmanager
+    def db(self):
+        c=sqlite3.connect(self.path,timeout=10)
+        c.row_factory=sqlite3.Row
+        c.execute('PRAGMA foreign_keys=ON')
+        try:
+            yield c
+            c.commit()
+        except:
+            c.rollback();raise
+        finally:c.close()
+    def init(self,login,password):
+        if len(password)<12:raise ValueError('Пароль: минимум 12 символов')
+        salt=secrets.token_hex(16)
+        with self.db() as c:
+            c.execute('INSERT INTO admin VALUES(1,?,?,?)',(clean(login,64),salt,password_hash(password,salt)))
+    def audit(self,c,a,d):c.execute('INSERT INTO audit(action,description,created) VALUES(?,?,?)',(a,d,now()))
+    def list(self,c,query,args=()):return [dict(x) for x in c.execute(query,args)]
+    def report(self):
+        with self.db() as c:
+            customers=self.list(c,'SELECT customers.id,customers.name,(SELECT sponsor FROM referrals WHERE customer=customers.id) AS sponsor,(SELECT COUNT(*) FROM referrals WHERE sponsor=customers.id) AS invites,team,quota,email,plan,expires,enabled,note,created,plans.name AS plan_name FROM customers LEFT JOIN plans ON plans.id=customers.plan ORDER BY customers.created DESC,customers.name')
+            for x in customers:
+                x['status']='paused' if not x['enabled'] else 'expired' if x['expires']<=now() else 'active'
+                usage=c.execute('SELECT COALESCE(SUM(up),0),COALESCE(SUM(down),0) FROM traffic WHERE customer=?',(x['id'],)).fetchone();x['up'],x['down']=usage
+                if x['status']=='active' and x['quota'] and sum(usage)>=x['quota']:x['status']='limited'
+            nodes=self.list(c,'SELECT EXISTS(SELECT 1 FROM reality WHERE node=nodes.id) AS reality,id,name,region,scope,host,port,enabled,heartbeat,revision,error FROM nodes ORDER BY name')
+            for x in nodes:
+                usage=c.execute('SELECT COALESCE(SUM(up),0),COALESCE(SUM(down),0) FROM traffic WHERE node=?',(x['id'],)).fetchone();x['up'],x['down']=usage
+            for x in nodes:x['status']='paused' if not x['enabled'] else 'online' if x['heartbeat']>now()-90 and not x['error'] else 'error' if x['heartbeat']>now()-90 else 'offline'
+            return dict(invoices=self.list(c,"SELECT * FROM invoices ORDER BY created DESC"),customers=customers,nodes=nodes,plans=self.list(c,'SELECT * FROM plans ORDER BY price'),ledger=self.list(c,'SELECT * FROM ledger ORDER BY created DESC'),audit=self.list(c,'SELECT * FROM audit ORDER BY id DESC LIMIT 200'),settings={x['key']:x['value'] for x in c.execute('SELECT * FROM settings')},time=now())
+    def change(self,entity,ident,b):
+        with self.db() as c:
+            table={'customers':'customers','nodes':'nodes','plans':'plans','ledger':'ledger'}.get(entity)
+            if table is None:raise ValueError('Неизвестный раздел')
+            if ident and not c.execute(f'SELECT id FROM {table} WHERE id=?',(ident,)).fetchone():raise ValueError('Запись не найдена')
+            key=ident or uid()
+            if entity=='plans':
+                a=(clean(b.get('name')),integer(b.get('days'),1,3650),integer(b.get('price'),0,100000000),clean(b.get('description',''),500,False))
+                if ident:c.execute('UPDATE plans SET name=?,days=?,price=?,description=? WHERE id=?',(*a,key))
+                else:c.execute('INSERT INTO plans VALUES(?,?,?,?,?)',(key,*a))
+            elif entity=='customers':
+                plan=b.get('plan') or None
+                if plan and not c.execute('SELECT id FROM plans WHERE id=?',(plan,)).fetchone():raise ValueError('Тариф не найден')
+                a=(clean(b.get('name')),clean(b.get('email',''),200,False),plan,integer(b.get('expires'),0,4102444800),flag(b.get('enabled')),clean(b.get('note',''),1000,False))
+                if ident:c.execute('UPDATE customers SET name=?,email=?,plan=?,expires=?,enabled=?,note=? WHERE id=?',(*a,key))
+                else:c.execute('INSERT INTO customers(id,name,email,plan,expires,enabled,secret,credential,note,created) VALUES(?,?,?,?,?,?,?,?,?,?)',(key,*a[:5],token(),uid(),a[5],now()))
+                if not ident and b.get('sponsor'):
+                    sponsor=clean(b['sponsor'])
+                    if sponsor==key or not c.execute("SELECT id FROM customers WHERE id=?",(sponsor,)).fetchone():raise ValueError('Неизвестный код приглашения')
+                    c.execute('INSERT INTO referrals VALUES(?,?)',(key,sponsor))
+                if 'team' in b:c.execute('UPDATE customers SET team=? WHERE id=?',(clean(b['team'],64,False),key))
+                if 'quota' in b:c.execute('UPDATE customers SET quota=? WHERE id=?',(integer(b['quota'],0,10**15),key))
+            elif entity=='nodes':
+                a=(clean(b.get('name')),clean(b.get('region')),host(b.get('host')),integer(b.get('port'),1,65535),flag(b.get('enabled')))
+                if ident:c.execute('UPDATE nodes SET name=?,region=?,host=?,port=?,enabled=? WHERE id=?',(*a,key))
+                else:
+                    t=token()
+                    c.execute('INSERT INTO nodes(id,name,region,host,port,enabled,token_hash) VALUES(?,?,?,?,?,?,?)',(key,*a,digest(t)))
+                    if 'scope' in b:c.execute('UPDATE nodes SET scope=? WHERE id=?',(clean(b['scope'],64,False),key))
+                    self.audit(c,'Узел создан',a[0]);return dict(id=key,token=t)
+                if 'scope' in b:c.execute('UPDATE nodes SET scope=? WHERE id=?',(clean(b['scope'],64,False),key))
+            elif entity=='ledger':
+                if ident:raise ValueError('Запись журнала платежей неизменна')
+                x=c.execute('SELECT name FROM customers WHERE id=?',(b.get('customer'),)).fetchone()
+                if not x:raise ValueError('Выберите клиента')
+                c.execute('INSERT INTO ledger VALUES(?,?,?,?,?,?)',(key,b['customer'],x['name'],integer(b.get('amount'),1,100000000),clean(b.get('note',''),400,False),now()))
+                a=(x['name'],)
+            self.audit(c,('Изменено' if ident else 'Создано')+' · '+{'customers':'клиент','nodes':'узел','plans':'тариф','ledger':'платёж'}[entity],a[0])
+            return dict(id=key)
+    def action(self,entity,ident,action,b):
+        with self.db() as c:
+            if entity=='customers':
+                a=c.execute('SELECT * FROM customers WHERE id=?',(ident,)).fetchone()
+                if not a:raise ValueError('Клиент не найден')
+                if action=='renew':
+                    days=integer(b.get('days'),1,3650)
+                    c.execute('UPDATE customers SET expires=? WHERE id=?',(max(now(),a['expires'])+days*86400,ident))
+                elif action=='toggle':c.execute('UPDATE customers SET enabled=1-enabled WHERE id=?',(ident,))
+                elif action=='rotate':c.execute('UPDATE customers SET secret=?,credential=? WHERE id=?',(token(),uid(),ident))
+                elif action=='delete':c.execute('DELETE FROM customers WHERE id=?',(ident,))
+                else:raise ValueError('Неизвестная операция')
+                self.audit(c,{'renew':'Продление','toggle':'Статус доступа','rotate':'Ключи заменены','delete':'Клиент удалён'}[action],a['name']);return {}
+            if entity=='nodes':
+                a=c.execute('SELECT * FROM nodes WHERE id=?',(ident,)).fetchone()
+                if not a:raise ValueError('Узел не найден')
+                if action=='rotate':
+                    t=token();c.execute("UPDATE nodes SET token_hash=?,heartbeat=0,revision='',error='' WHERE id=?",(digest(t),ident));self.audit(c,'Токен узла заменён',a['name']);return dict(id=ident,token=t)
+                if action=='toggle':
+                    c.execute('UPDATE nodes SET enabled=1-enabled WHERE id=?',(ident,));self.audit(c,'Статус узла',a['name']);return {}
+                if action=='delete':
+                    if a['enabled'] or a['revision']:
+                        raise ValueError('Сначала отключите узел и выведите агент из эксплуатации. Сохраните запись для контроля отзыва.')
+                    c.execute('DELETE FROM nodes WHERE id=?',(ident,));self.audit(c,'Узел удалён',a['name']);return {}
+            if entity=='plans' and action=='delete':
+                a=c.execute('SELECT name FROM plans WHERE id=?',(ident,)).fetchone()
+                if not a:raise ValueError('Тариф не найден')
+                if c.execute('SELECT id FROM customers WHERE plan=? LIMIT 1',(ident,)).fetchone():raise ValueError('Тариф используется клиентами')
+                c.execute('DELETE FROM plans WHERE id=?',(ident,));self.audit(c,'Тариф удалён',a['name']);return {}
+            raise ValueError('Неизвестная операция')
+    def invoice(self,b):
+        with self.db() as c:
+            c.execute('BEGIN IMMEDIATE')
+            if 'id' in b:
+                key=clean(b['id'])
+                state=clean(b.get('state'))
+                if state not in ('cancelled','test_paid'):raise ValueError('Недопустимый статус')
+                if not c.execute("UPDATE invoices SET state=? WHERE id=? AND state='open'",(state,key)).rowcount:raise ValueError('Счёт закрыт')
+            else:
+                key=uid()
+                state='open'
+                a=c.execute('SELECT id,name FROM customers WHERE id=?',(clean(b.get('customer')),)).fetchone()
+                if not a:raise ValueError('Клиент не найден')
+                c.execute('INSERT INTO invoices VALUES(?,?,?,?,?,?)',(key,*a,integer(b.get('amount'),1,100000000),now(),state))
+            self.audit(c,'Тестовый счёт / '+state,key)
+            return dict(id=key,state=state)
+    def batch(self,b):
+        ids=b.get('ids')
+        if not isinstance(ids,list) or not 1<=len(ids)<=300 or not all(isinstance(i,str) for i in ids) or len(set(ids))!=len(ids):raise ValueError('Выберите от 1 до 300 клиентов')
+        op=b.get('op')
+        with self.db() as c:
+            c.execute('BEGIN IMMEDIATE')
+            for key in ids:
+                if op=='renew':sql='expires=max(expires,?)+?';args=(now(),integer(b.get('days'),1,3650)*86400)
+                elif op=='team':sql='team=?';args=(clean(b.get('team'),64,False),)
+                elif op in ('pause','resume'):sql='enabled=?';args=(op=='resume',)
+                else:raise ValueError('Неизвестная операция')
+                if not c.execute('UPDATE customers SET '+sql+' WHERE id=?',(*args,key)).rowcount:raise ValueError('Обновите список клиентов')
+                self.audit(c,'Группа / '+op,key)
+        return {'count':len(ids)}
+    def subscription(self,secret):
+        with self.db() as c:
+            a=c.execute('SELECT * FROM eligible WHERE secret=?',(secret,)).fetchone()
+            if not a or not a['enabled'] or a['expires']<=now():return None
+            links=[]
+            for n in c.execute('SELECT * FROM nodes WHERE enabled=1 AND (scope="" OR scope=?) ORDER BY name',(a['team'],)):
+                query=urllib.parse.urlencode(dict(encryption='none',security='tls',sni=n['host'],type='tcp'))
+                profile=c.execute("SELECT * FROM reality WHERE node=?",(n['id'],)).fetchone()
+                if profile:query=urllib.parse.urlencode(dict(encryption='none',security='reality',sni=profile['sni'],pbk=profile['pub'],sid=profile['sid'],fp='chrome',type='tcp'))
+                links.append(f"vless://{a['credential']}@{n['host']}:{n['port']}?{query}#{urllib.parse.quote(n['name'])}")
+            used=c.execute("SELECT COALESCE(SUM(up+down),0) FROM traffic WHERE customer=?",(a['id'],)).fetchone()[0]
+            return dict(name=a['name'],expires=a['expires'],links=links,quota=a['quota'],used=used,invite=a['id'])
+    def node_sync(self,ident,t,b=None):
+        with self.db() as c:
+            n=c.execute('SELECT * FROM nodes WHERE id=?',(ident,)).fetchone()
+            if not n or not hmac.compare_digest(n['token_hash'],digest(t)):return None
+            if b is not None:
+                c.execute('UPDATE nodes SET heartbeat=?,revision=?,error=? WHERE id=?',(now(),clean(b.get('revision',''),100,False),clean(b.get('error',''),400,False),ident))
+                samples=b.get('traffic',[])
+                if not isinstance(samples,list) or len(samples)>300:raise ValueError('Некорректная статистика')
+                for item in samples:
+                    customer=str(uuid.UUID(item['customer'])); run=str(uuid.UUID(item['run']))
+                    if not c.execute('SELECT id FROM customers WHERE id=?',(customer,)).fetchone():continue
+                    up=integer(item['up'],0,10**15);down=integer(item['down'],0,10**15)
+                    c.execute('INSERT INTO traffic VALUES(?,?,?,?,?) ON CONFLICT(node,run,customer) DO UPDATE SET up=MAX(up,excluded.up),down=MAX(down,excluded.down)',(ident,run,customer,up,down))
+                return {}
+            users=self.list(c,'SELECT credential AS id,id AS customer,expires FROM eligible WHERE expires>? AND (?="" OR team=?) ORDER BY credential',(now(),n["scope"],n["scope"])) if n['enabled'] else []
+            config=dict(port=n['port'],enabled=bool(n['enabled']),users=users)
+            profile=c.execute("SELECT sni,pub,sid FROM reality WHERE node=?",(ident,)).fetchone()
+            if profile:config['reality']=dict(profile)
+            config['revision']=digest(json.dumps(config,sort_keys=True));return config
+class HTTP(http.server.BaseHTTPRequestHandler):
+    server_version='HramServers/1.0'
+    def log_message(self,fmt,*args):pass # URL paths can contain credentials
+    def respond(self,status,payload,kind='application/json',headers=None):
+        if kind=='application/json':payload=json.dumps(payload,ensure_ascii=False).encode()
+        elif isinstance(payload,str):payload=payload.encode()
+        self.send_response(status);self.send_header('Content-Type',kind+'; charset=utf-8');self.send_header('Content-Length',str(len(payload)))
+        self.send_header('Cache-Control','no-store');self.send_header('X-Content-Type-Options','nosniff');self.send_header('Referrer-Policy','no-referrer')
+        self.send_header('Content-Security-Policy',"default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'")
+        for k,v in (headers or {}).items():self.send_header(k,v)
+        self.end_headers();self.wfile.write(payload)
+    def body(self):
+        n=int(self.headers.get('Content-Length','0'))
+        if not 0<n<=65536:raise ValueError('Неверный размер запроса')
+        b=json.loads(self.rfile.read(n))
+        if not isinstance(b,dict):raise ValueError('Ожидается объект JSON')
+        return b
+    def session(self):
+        try:
+            ck=http.cookies.SimpleCookie(self.headers.get('Cookie',''))
+            return ck['hram_session'].value
+        except (KeyError,http.cookies.CookieError):return ''
+    def authorized(self):
+        t=self.session()
+        if not t:return False
+        with self.server.store.db() as c:return bool(c.execute('SELECT digest FROM sessions WHERE digest=? AND expires>?',(digest(t),now())).fetchone())
+    def browser_post(self):
+        if self.headers.get('X-Hram-Request')!='1':return False
+        origin=self.headers.get('Origin')
+        if origin:
+            allowed=self.server.origin or ('http://'+self.headers.get('Host',''))
+            if origin!=allowed:return False
+        return True
+    def dispatch(self,method):
+        path=urllib.parse.urlsplit(self.path).path
+        s=self.server.store
+        if method=='GET' and re.fullmatch(r'/portal/[A-Za-z0-9_-]{43}',path):
+            return self.respond(200,(ROOT/'public'/'portal.html').read_bytes(),'text/html')
+        if method=='GET' and re.fullmatch(r'/api/subscription/[A-Za-z0-9_-]{43}',path):
+            v=s.subscription(path.split('/')[-1]);return self.respond(200,v) if v is not None else self.respond(404,{'error':'Подписка недоступна'})
+        if method=='GET' and path in ('/','/app.js','/qrcode.js','/portal.js','/style.css','/icon.svg'):
+            f=ROOT/'public'/('index.html' if path=='/' else path[1:])
+            kind={'html':'text/html','js':'application/javascript','css':'text/css','svg':'image/svg+xml'}[f.suffix[1:]]
+            return self.respond(200,f.read_bytes(),kind)
+        if method=='GET' and path.startswith('/s/'):
+            secret=path.split('/')[-1]
+            data=s.subscription(secret)
+            if data is None:return self.respond(404,'Подписка недоступна','text/plain')
+            return self.respond(200,base64.b64encode('\n'.join(data['links']).encode()),'text/plain',{'Subscription-Userinfo':f"expire={data['expires']}"})
+        n=re.fullmatch(r'/api/node/([a-f0-9-]+)/(config|report)',path)
+        if n and ((method=='GET' and n[2]=='config') or (method=='POST' and n[2]=='report')):
+            t=self.headers.get('Authorization','').removeprefix('Bearer ')
+            v=s.node_sync(n[1],t,self.body() if method=='POST' else None)
+            return self.respond(200,v) if v is not None else self.respond(401,{'error':'Узел не авторизован'})
+        if method=='POST' and not self.browser_post():return self.respond(403,{'error':'Запрос отклонён'})
+        if method=='POST' and path=='/api/login':
+            b=self.body()
+            with s.db() as c:
+                a=c.execute('SELECT * FROM admin WHERE id=1').fetchone()
+                viewer=a is not None and b.get('login')!=a['login']
+                if viewer:a=c.execute('SELECT * FROM viewers WHERE login=?',(clean(b.get('login')),)).fetchone()
+                ip=self.client_address[0]
+                stamp=time.monotonic()
+                with self.server.login_lock:
+                    attempts=[x for x in self.server.attempts.get(ip,[]) if stamp-x<60]
+                    if len(attempts)>=10:return self.respond(429,{'error':'Повторите через минуту'})
+                    attempts.append(stamp);self.server.attempts[ip]=attempts
+                p=clean(b.get('password',''),256,False)
+                salt=a['salt'] if a else '00'*16
+                valid=hmac.compare_digest(password_hash(p,salt),a['password'] if a else '0'*64)
+                if not a or a['login']!=b.get('login') or not valid:return self.respond(401,{'error':'Неверные данные входа'})
+                t=token();c.execute('DELETE FROM sessions WHERE expires<=?',(now(),));c.execute('INSERT INTO sessions VALUES(?,?)',(digest(t),now()+43200))
+                if viewer:c.execute("INSERT INTO readonly_sessions VALUES(?,?)",(digest(t),a['login']))
+            return self.respond(200,{'ok':True},headers={'Set-Cookie':'hram_session='+t+'; HttpOnly; SameSite=Strict; Path=/; Max-Age=43200'+('; Secure' if self.server.origin else '')})
+        if not self.authorized():return self.respond(401,{'error':'Войдите в систему'})
+        with s.db() as c:
+            role=c.execute("SELECT login FROM sessions LEFT JOIN readonly_sessions USING(digest) WHERE digest=? AND expires>?",(digest(self.session()),now())).fetchone()
+            if not role:return self.respond(401,{'error':'Войдите снова'})
+            viewer=role['login']
+        if method=='GET' and path=='/api/state':return self.respond(200,dict(s.report(),viewer=bool(viewer)))
+        if method=='POST' and path=='/api/logout':
+            with s.db() as c:c.execute('DELETE FROM sessions WHERE digest=?',(digest(self.session()),))
+            return self.respond(200,{},headers={'Set-Cookie':'hram_session=; HttpOnly; SameSite=Strict; Path=/; Max-Age=0'+('; Secure' if self.server.origin else '')})
+        if viewer:return self.respond(403,{'error':'Только просмотр'})
+        if method=='POST' and path=='/api/invoices':return self.respond(200,s.invoice(self.body()))
+        if method=='GET' and re.fullmatch(r'/api/customers/[a-f0-9-]+/subscription',path):
+            with s.db() as c:
+                a=c.execute('SELECT secret FROM customers WHERE id=?',(path.split('/')[3],)).fetchone()
+                if not a:return self.respond(404,{'error':'Клиент не найден'})
+                url=c.execute("SELECT value FROM settings WHERE key='public_url'").fetchone()[0] or self.server.origin or ('http://127.0.0.1:'+str(self.server.server_address[1]))
+                return self.respond(200,{'url':url+'/s/'+a['secret'],'portal':url+'/portal/'+a['secret']})
+        if method=='POST' and path=='/api/batch':return self.respond(200,s.batch(self.body()))
+        if method=='POST' and path=='/api/settings':
+            b=self.body();name=clean(b.get('company'),60);url=clean(b.get('public_url',''),250,False).rstrip('/')
+            if url and not re.fullmatch(r'https://[a-zA-Z0-9.-]+(?::[0-9]{1,5})?',url):raise ValueError('Публичный адрес должен быть HTTPS')
+            with s.db() as c:
+                c.execute("UPDATE settings SET value=? WHERE key='company'",(name,));c.execute("UPDATE settings SET value=? WHERE key='public_url'",(url,));s.audit(c,'Настройки изменены','Рабочая область')
+            return self.respond(200,{})
+        m=re.fullmatch(r'/api/(customers|nodes|plans|ledger)(?:/([a-f0-9-]+))?(?:/([a-z]+))?',path)
+        if method=='POST' and m:
+            b=self.body();return self.respond(200,s.action(m[1],m[2],m[3],b) if m[3] else s.change(m[1],m[2],b))
+        return self.respond(404,{'error':'Не найдено'})
+    def handle_method(self,method):
+        try:self.dispatch(method)
+        except (TypeError,KeyError,json.JSONDecodeError):self.respond(400,{'error':'Проверьте значения полей'})
+        except ValueError as e:self.respond(400,{'error':str(e)[:200] or 'Проверьте значения полей'})
+        except sqlite3.IntegrityError:self.respond(409,{'error':'Дубликат или запись используется'})
+        except (BrokenPipeError,ConnectionResetError):pass
+    def do_GET(self):self.handle_method('GET')
+    def do_POST(self):self.handle_method('POST')
+def serve(store,port=4183,origin=''):
+    import threading
+    srv=http.server.ThreadingHTTPServer(('127.0.0.1',port),HTTP)
+    srv.store=store;srv.origin=origin;srv.attempts={};srv.login_lock=threading.Lock()
+    return srv
+def main():
+    import getpass
+    p=argparse.ArgumentParser(description='HramServers')
+    p.add_argument('--db',default=str(ROOT/'hram.sqlite3'));p.add_argument('--port',type=int,default=4183);p.add_argument('--origin',default='')
+    p.add_argument('--init',action='store_true');p.add_argument('--login',default='admin');p.add_argument('--sample',action='store_true')
+    a=p.parse_args();s=Store(a.db)
+    if a.init:
+        s.init(a.login,getpass.getpass('Новый пароль: '));return
+    if a.sample:
+        with s.db() as c:exists=c.execute('SELECT id FROM admin').fetchone()
+        if not exists:
+            s.init('demo-admin','fixture-password')
+            for name,days,price,desc in [('Start',30,19900,'Базовая подписка'),('Plus',90,49900,'Три месяца'),('Year',365,149900,'Годовой доступ')]:
+                s.change('plans',None,dict(name=name,days=days,price=price,description=desc))
+            plans=s.report()['plans']
+            for i,name in enumerate(['Алексей','Мария','Илья','София','Денис','Анна','Михаил','Ольга','Виктор','Никита','Полина','Артём']):
+                u=s.change('customers',None,dict(name=name,email='',plan=plans[i%3]['id'],expires=now()+(i*5-7)*86400,enabled=i!=5,note='Тестовая запись'))
+                if i%2==0:s.change('ledger',None,dict(customer=u['id'],amount=plans[i%3]['price'],note='Тестовая операция'))
+            for name,region,hostname in [('North 01','Хельсинки','north.example.invalid'),('West 01','Франкфурт','west.example.invalid'),('East 01','Варшава','east.example.invalid')]:
+                s.change('nodes',None,dict(name=name,region=region,host=hostname,port=443,enabled=True))
+    srv=serve(s,a.port,a.origin)
+    print(f'HramServers on http://127.0.0.1:{a.port}',flush=True);srv.serve_forever()
+if __name__=='__main__':main()
+
+

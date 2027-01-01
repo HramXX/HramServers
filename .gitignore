@@ -221,3 +221,30 @@ __marimo__/
 
 # Streamlit
 .streamlit/secrets.toml
+
+# HramServers runtime state and secrets — never commit
+*.db
+*.db-*
+*.sqlite
+*.sqlite-*
+*.sqlite3
+*.sqlite3-*
+*.pem
+*.key
+*.p12
+*.pfx
+*.token
+.env
+.env.*
+!.env.example
+secrets/
+backups/
+runtime/
+*.log
+*.zip
+*.tar.gz
+*.tar.zst
+*.pgdump
+node_modules/
+tests/*.png
+tests/*.log
