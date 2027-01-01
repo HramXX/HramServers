@@ -9,6 +9,18 @@ USER='hramservers'
 def run(*args,**kw):
     return subprocess.run(args,check=True,**kw)
 
+def check_port(port=4183):
+    import errno
+    with socket.socket(socket.AF_INET,socket.SOCK_STREAM) as sock:
+        if os.name=='posix':sock.setsockopt(socket.SOL_SOCKET,socket.SO_REUSEADDR,1)
+        try:
+            sock.bind(('127.0.0.1',port))
+            sock.listen(1)
+        except OSError as exc:
+            if exc.errno==errno.EADDRINUSE:
+                raise SystemExit(f'Порт 127.0.0.1:{port} занят. Проверьте активные службы командой ss -ltnp.') from None
+            raise
+
 def fingerprint(path):
     st=path.lstat()
     h.require(not path.is_symlink(),'Unexpected symlink '+str(path))
@@ -118,7 +130,7 @@ class Setup:
         for name in UNITS:
             result=subprocess.run(['systemctl','show','-p','LoadState','--value',name],text=True,stdout=subprocess.PIPE,timeout=15).stdout.strip()
             h.require(result=='not-found','Existing unit '+name)
-        with socket.socket() as sock:sock.bind(('127.0.0.1',4183))
+        check_port()
         login=input('Логин администратора: ')
         h.require(re.fullmatch('[a-zA-Z0-9_.-]{3,64}',login),'Invalid login')
         self.begin()

@@ -7,6 +7,7 @@ VERSION=(ROOT/"VERSION").read_text().strip()
 SCHEMA="""
 PRAGMA foreign_keys=ON;
 CREATE TABLE IF NOT EXISTS referrals(customer TEXT PRIMARY KEY REFERENCES customers(id) ON DELETE CASCADE,sponsor TEXT REFERENCES customers(id) ON DELETE CASCADE);
+CREATE TABLE IF NOT EXISTS diagnostics(node TEXT PRIMARY KEY REFERENCES nodes(id) ON DELETE CASCADE, runtime TEXT, binary TEXT);
 CREATE TABLE IF NOT EXISTS reality(node TEXT PRIMARY KEY REFERENCES nodes(id) ON DELETE CASCADE,sni TEXT,pub TEXT,sid TEXT);
 CREATE TABLE IF NOT EXISTS viewers(login TEXT PRIMARY KEY,salt TEXT,password TEXT);
 CREATE TABLE IF NOT EXISTS readonly_sessions(digest TEXT PRIMARY KEY REFERENCES sessions(digest) ON DELETE CASCADE,login TEXT REFERENCES viewers(login) ON DELETE CASCADE);
@@ -83,8 +84,28 @@ class Store:
             nodes=self.list(c,'SELECT EXISTS(SELECT 1 FROM reality WHERE node=nodes.id) AS reality,id,name,region,scope,host,port,enabled,heartbeat,revision,error FROM nodes ORDER BY name')
             for x in nodes:
                 usage=c.execute('SELECT COALESCE(SUM(up),0),COALESCE(SUM(down),0) FROM traffic WHERE node=?',(x['id'],)).fetchone();x['up'],x['down']=usage
-            for x in nodes:x['status']='paused' if not x['enabled'] else 'online' if x['heartbeat']>now()-90 and not x['error'] else 'error' if x['heartbeat']>now()-90 else 'offline'
+            for x in nodes:
+                cfg=self.configuration(c,x)
+                x['profile']=cfg.get('reality',{})
+                x['expected']=cfg['revision']
+                x['eligible']=len(cfg['users'])
+                info=c.execute('SELECT runtime,binary FROM diagnostics WHERE node=?',(x['id'],)).fetchone()
+                x['runtime'],x['binary']=info if info and x['heartbeat'] else ('unknown','')
+                x['synced']=bool(x['heartbeat']>now()-90 and not x['error'] and x['revision']==x['expected'])
+                x['status']='paused' if not x['enabled'] else 'online' if x['heartbeat']>now()-90 and not x['error'] else 'error' if x['heartbeat']>now()-90 else 'offline'
             return dict(invoices=self.list(c,"SELECT * FROM invoices ORDER BY created DESC"),customers=customers,nodes=nodes,plans=self.list(c,'SELECT * FROM plans ORDER BY price'),ledger=self.list(c,'SELECT * FROM ledger ORDER BY created DESC'),audit=self.list(c,'SELECT * FROM audit ORDER BY id DESC LIMIT 200'),settings={x['key']:x['value'] for x in c.execute('SELECT * FROM settings')},time=now())
+    def profile(self,c,key,b):
+        if 'scope' in b:c.execute('UPDATE nodes SET scope=? WHERE id=?',(clean(b['scope'],64,False),key))
+        if 'transport' not in b:return
+        mode=b['transport']
+        if mode=='tls':c.execute('DELETE FROM reality WHERE node=?',(key,))
+        elif mode=='reality':
+            sni=host(b.get('sni'))
+            pub=clean(b.get('pub'),43)
+            sid=clean(b.get('sid'),16)
+            if not re.fullmatch('[A-Za-z0-9_-]{43}',pub) or not re.fullmatch('[a-f0-9]{16}',sid):raise ValueError('Проверьте публичный ключ и Short ID')
+            c.execute('INSERT OR REPLACE INTO reality VALUES(?,?,?,?)',(key,sni,pub,sid))
+        else:raise ValueError('Выберите TLS или REALITY')
     def change(self,entity,ident,b):
         with self.db() as c:
             table={'customers':'customers','nodes':'nodes','plans':'plans','ledger':'ledger'}.get(entity)
@@ -113,9 +134,9 @@ class Store:
                 else:
                     t=token()
                     c.execute('INSERT INTO nodes(id,name,region,host,port,enabled,token_hash) VALUES(?,?,?,?,?,?,?)',(key,*a,digest(t)))
-                    if 'scope' in b:c.execute('UPDATE nodes SET scope=? WHERE id=?',(clean(b['scope'],64,False),key))
+                    self.profile(c,key,b)
                     self.audit(c,'Узел создан',a[0]);return dict(id=key,token=t)
-                if 'scope' in b:c.execute('UPDATE nodes SET scope=? WHERE id=?',(clean(b['scope'],64,False),key))
+                self.profile(c,key,b)
             elif entity=='ledger':
                 if ident:raise ValueError('Запись журнала платежей неизменна')
                 x=c.execute('SELECT name FROM customers WHERE id=?',(b.get('customer'),)).fetchone()
@@ -202,6 +223,10 @@ class Store:
             if not n or not hmac.compare_digest(n['token_hash'],digest(t)):return None
             if b is not None:
                 c.execute('UPDATE nodes SET heartbeat=?,revision=?,error=? WHERE id=?',(now(),clean(b.get('revision',''),100,False),clean(b.get('error',''),400,False),ident))
+                runtime=b.get('runtime','unknown')
+                binary=clean(b.get('binary',''),40,False)
+                if runtime not in ('unknown','running','idle','disabled','error') or (binary and not re.fullmatch(r'[0-9]+[.][0-9]+[.][0-9]+',binary)):raise ValueError('Неверный отчёт')
+                c.execute('INSERT OR REPLACE INTO diagnostics VALUES(?,?,?)',(ident,runtime,binary))
                 samples=b.get('traffic',[])
                 if not isinstance(samples,list) or len(samples)>300:raise ValueError('Некорректная статистика')
                 for item in samples:
@@ -210,11 +235,14 @@ class Store:
                     up=integer(item['up'],0,10**15);down=integer(item['down'],0,10**15)
                     c.execute('INSERT INTO traffic VALUES(?,?,?,?,?) ON CONFLICT(node,run,customer) DO UPDATE SET up=MAX(up,excluded.up),down=MAX(down,excluded.down)',(ident,run,customer,up,down))
                 return {}
-            users=self.list(c,'SELECT credential AS id,id AS customer,expires FROM eligible WHERE expires>? AND (?="" OR team=?) ORDER BY credential',(now(),n["scope"],n["scope"])) if n['enabled'] else []
-            config=dict(port=n['port'],enabled=bool(n['enabled']),users=users)
-            profile=c.execute("SELECT sni,pub,sid FROM reality WHERE node=?",(ident,)).fetchone()
-            if profile:config['reality']=dict(profile)
-            config['revision']=digest(json.dumps(config,sort_keys=True));return config
+            return self.configuration(c,n)
+    def configuration(self,c,n):
+        users=self.list(c,'SELECT credential AS id,id AS customer,expires FROM eligible WHERE expires>? AND (?="" OR team=?) ORDER BY credential',(now(),n["scope"],n["scope"])) if n['enabled'] else []
+        config=dict(port=n['port'],enabled=bool(n['enabled']),users=users)
+        profile=c.execute("SELECT sni,pub,sid FROM reality WHERE node=?",(n['id'],)).fetchone()
+        if profile:config['reality']=dict(profile)
+        config['revision']=digest(json.dumps(config,sort_keys=True));config['host']=n['host'];return config
+
 def update_status():
     try:return json.loads(Path('/opt/hramservers/status.json').read_text())
     except (OSError,ValueError):return dict(channel='—',state='Служба обновлений не настроена',auto=False)

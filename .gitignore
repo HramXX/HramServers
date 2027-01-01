@@ -258,3 +258,8 @@ release-artifacts/
 # Installation/test backups
 *.removed-*
 *.private
+
+# Node local state / credential material
+node-secrets/
+reality.json
+private/

@@ -1,5 +1,5 @@
 """Dedicated Xray node agent for HramServers. Owns only a separate child process."""
-import argparse, hashlib, json, os, re, socket, subprocess, tempfile, time, urllib.error, urllib.parse, urllib.request, uuid
+import ssl,argparse, hashlib, json, os, re, socket, subprocess, tempfile, time, urllib.error, urllib.parse, urllib.request, uuid
 from pathlib import Path
 def configure_reality(cfg,remote,local):
     if not remote or not local or remote!={k:local[k] for k in ('sni','pub','sid')}:raise ValueError('Local REALITY profile mismatch')
@@ -18,25 +18,32 @@ def validate_remote(payload):
 def render_config(p,cert,key,stamp,listen='0.0.0.0'):
     live=[{'id':u['id'],'email':u['customer'],'level':0} for u in p['users'] if u['expires']>stamp] if p['enabled'] else []
     return {'log':{'loglevel':'warning'},'inbounds':[{'tag':'hram-vless','listen':listen,'port':p['port'],'protocol':'vless','settings':{'users':live,'decryption':'none'},'streamSettings':{'network':'raw','security':'tls','tlsSettings':{'minVersion':'1.2','certificates':[{'certificateFile':str(cert),'keyFile':str(key)}]}}}],'outbounds':[{'tag':'direct','protocol':'freedom'}]}
+class RejectRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self,*args):raise ValueError('Panel redirects are forbidden')
+
 class Client:
-    def __init__(self,url,ident,token):
+    def __init__(self,url,ident,token,ca=None):
         u=urllib.parse.urlsplit(url)
         if u.scheme!='https' or not u.hostname or u.username or u.password or u.query or u.fragment or u.path not in ('','/'):raise ValueError('HTTPS panel URL required')
+        context=ssl.create_default_context(cafile=ca)
+        context.minimum_version=ssl.TLSVersion.TLSv1_2
+        self.opener=urllib.request.build_opener(urllib.request.ProxyHandler({}),RejectRedirect(),urllib.request.HTTPSHandler(context=context))
+        self.runtime='unknown';self.version=''
         self.url=url.rstrip('/')+'/api/node/'+str(uuid.UUID(ident));self.token=token
     def request(self,path,data=None):
         headers={'Authorization':'Bearer '+self.token}
         raw=None
         if data is not None:headers['Content-Type']='application/json';raw=json.dumps(data).encode()
-        with urllib.request.urlopen(urllib.request.Request(self.url+'/'+path,data=raw,headers=headers),timeout=10) as r:
+        with self.opener.open(urllib.request.Request(self.url+'/'+path,data=raw,headers=headers),timeout=10) as r:
             return json.loads(r.read(16*1024*1024))
     def config(self):return validate_remote(self.request('config'))
-    def report(self,revision,error,traffic=None):return self.request('report',{'revision':revision,'error':error[:400],'traffic':traffic or []})
+    def report(self,revision,error,traffic=None):return self.request('report',{'revision':revision,'error':error[:400],'traffic':traffic or [],'runtime':self.runtime,'binary':self.version})
 class Runner:
     def __init__(self,binary,cert,key,directory,listen="0.0.0.0",log=None):
         self.reality=None
-        self.binary=str(Path(binary).resolve());self.cert=Path(cert).resolve();self.key=Path(key).resolve();self.directory=Path(directory).resolve()
+        self.binary=str(Path(binary).resolve());self.cert=Path(cert).resolve() if cert else None;self.key=Path(key).resolve() if key else None;self.directory=Path(directory).resolve()
         self.directory.mkdir(mode=0o700,parents=True,exist_ok=True)
-        if not self.cert.is_file() or not self.key.is_file():raise ValueError('TLS certificate or key missing')
+        if (cert or key) and (not self.cert or not self.key or not self.cert.is_file() or not self.key.is_file()):raise ValueError('TLS certificate or key missing')
         self.proc=None;self.signature='';self.configfile=None;self.listen=listen;self.log=log;self.run_id=None;self.stats_port=None
         with socket.socket() as sock:sock.bind(('127.0.0.1',0));self.stats_port=sock.getsockname()[1]
         self.pending={}
@@ -77,9 +84,9 @@ class Runner:
             except subprocess.TimeoutExpired:self.proc.kill();self.proc.wait(timeout=5)
         self.proc=None;self.signature=''
         if self.configfile:self.configfile.unlink(missing_ok=True);self.configfile=None
-    def apply(self,p):
+    def apply(self,p,check_only=False):
         stamp=int(time.time())
-        if not p['enabled'] or not any(u['expires']>stamp for u in p['users']):
+        if not check_only and (not p['enabled'] or not any(u['expires']>stamp for u in p['users'])):
             self.stop();return
         cfg=render_config(p,self.cert,self.key,stamp,self.listen)
         if 'reality' in p or self.reality:
@@ -96,6 +103,7 @@ class Runner:
             with os.fdopen(fd,'wb') as f:f.write(data)
             checked=subprocess.run([self.binary,'run','-test','-config',str(path)],capture_output=True,timeout=20)
             if checked.returncode:raise RuntimeError('Xray configuration rejected (check local version and certificate)')
+            if check_only:return
             self.stop()
             self.proc=subprocess.Popen([self.binary,'run','-config',str(path)],stdin=subprocess.DEVNULL,stdout=self.log or subprocess.DEVNULL,stderr=self.log or subprocess.DEVNULL)
             time.sleep(.5)
@@ -103,30 +111,63 @@ class Runner:
             self.signature=sig;self.configfile=path;self.run_id=str(uuid.uuid4());path=None
         finally:
             if path:path.unlink(missing_ok=True)
+def notify_ready():
+    address=os.environ.get('NOTIFY_SOCKET')
+    if address:
+        if address.startswith('@'):address=chr(0)+address[1:]
+        with socket.socket(socket.AF_UNIX,socket.SOCK_DGRAM) as sock:sock.sendto(b'READY=1',address)
+
+def validate_local(p,host,port,reality):
+    if host and (p.get('host')!=host or p['port']!=port):raise ValueError('Endpoint mismatch')
+    if bool(p.get('reality'))!=bool(reality):raise ValueError('Profile mismatch')
+    if reality and p['reality']!={k:reality[k] for k in ('sni','pub','sid')}:raise ValueError('REALITY mismatch')
+
 def main():
     p=argparse.ArgumentParser(description='HramServers dedicated node agent')
-    p.add_argument('--panel',required=True);p.add_argument('--id',required=True);p.add_argument('--token-file',required=True);p.add_argument('--xray',required=True);p.add_argument('--cert',required=True);p.add_argument('--key',required=True);p.add_argument('--state',required=True)
-    p.add_argument('--reality-file')
-    a=p.parse_args();client=Client(a.panel,a.id,Path(a.token_file).read_text().strip());runner=Runner(a.xray,a.cert,a.key,a.state)
+    for name in ('panel','id','token-file','xray','state'):p.add_argument('--'+name,required=True)
+    for name in ('cert','key','reality-file','ca','host','version'):p.add_argument('--'+name)
+    p.add_argument('--port',type=int)
+    p.add_argument('--check',action='store_true')
+    a=p.parse_args()
+    if not a.reality_file and not (a.cert and a.key):p.error('TLS certificate and key required')
+    client=Client(a.panel,a.id,Path(a.token_file).read_text().strip(),a.ca)
+    client.version=a.version or ''
+    runner=Runner(a.xray,a.cert,a.key,a.state)
     if a.reality_file:runner.reality=json.loads(Path(a.reality_file).read_text())
-    cached=None;last=0;rev='';error=''
+    cached=None;last=0;rev='';error='';ready=False;verified=''
     try:
         while True:
-            try:cached=client.config();last=time.monotonic();error=''
+            try:
+                current=client.config()
+                try:validate_local(current,a.host,a.port,runner.reality)
+                except (ValueError,KeyError):
+                    cached=None;runner.stop()
+                    client.runtime='error'
+                    client.report('','Endpoint or transport mismatch')
+                    raise SystemExit('Endpoint or transport mismatch')
+                cached=current;last=time.monotonic();error=''
             except urllib.error.HTTPError as e:
                 if e.code in (401,403):cached=None;runner.stop()
                 error='Panel HTTP '+str(e.code)
-            except Exception:error='Panel unreachable'
-            # Fail closed after a limited outage. Expiry is enforced even using a cached configuration.
+            except Exception:error='HTTPS or configuration check failed'
             if cached and time.monotonic()-last<90:
-                try:runner.apply(cached);rev=cached['revision']
-                except Exception as e:runner.stop();rev='';error=str(e)[:200]
-            else:runner.stop();rev=''
-            try:runner.flush(client,rev,error)
-            except Exception:pass
+                try:
+                    if verified!=cached['revision']:
+                        runner.apply(cached,check_only=True)
+                        verified=cached['revision']
+                    if a.check:return
+                    runner.apply(cached);rev=cached['revision']
+                    client.runtime='running' if runner.proc and runner.proc.poll() is None else ('idle' if cached['enabled'] else 'disabled')
+                except Exception:
+                    runner.stop();rev='';error='Xray configuration or startup failed';client.runtime='error'
+            else:
+                runner.stop();rev='';client.runtime='error'
+            try:
+                runner.flush(client,rev,error)
+                if not ready and rev and not error:notify_ready();ready=True
+            except Exception:
+                if not ready:raise SystemExit('Initial report failed')
+            if not ready:raise SystemExit(error or 'No healthy configuration')
             time.sleep(15)
     finally:runner.stop()
 if __name__=='__main__':main()
-
-
-

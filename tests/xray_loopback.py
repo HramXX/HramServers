@@ -38,7 +38,7 @@ def main():
     binary=sys.argv[1];openssl=sys.argv[2]
     with tempfile.TemporaryDirectory() as tmp:
         d=Path(tmp);cert=d/'cert.pem';key=d/'key.pem'
-        subprocess.run([openssl,'req','-x509','-newkey','rsa:2048','-sha256','-nodes','-days','1','-subj','/CN=localhost','-addext','subjectAltName=DNS:localhost,IP:127.0.0.1','-keyout',str(key),'-out',str(cert)],check=True,capture_output=True)
+        subprocess.run([openssl,'req','-x509','-newkey','rsa:2048','-sha256','-nodes','-days','1','-subj','/CN=localhost','-addext','subjectAltName=DNS:localhost,DNS:localhost.localdomain,IP:127.0.0.1','-keyout',str(key),'-out',str(cert)],check=True,capture_output=True)
         s=server.Store(d/'data.sqlite3');s.init('admin',secrets.token_urlsafe(24))
         origin=http.server.ThreadingHTTPServer(('127.0.0.1',0),Origin);threading.Thread(target=origin.serve_forever,daemon=True).start()
         vpnport,socksport=port(),port()
@@ -58,7 +58,7 @@ def main():
         os.environ['SSL_CERT_FILE']=str(cert)
         # Install a process-local HTTPS handler trusting only the test certificate.
         urllib.request.install_opener(urllib.request.build_opener(urllib.request.HTTPSHandler(context=ssl.create_default_context(cafile=str(cert)))))
-        agent=node_agent.Client(srv.origin,n['id'],n['token']);p=agent.config();assert len(p['users'])==1
+        agent=node_agent.Client(srv.origin,n['id'],n['token'],str(cert));p=agent.config();assert len(p['users'])==1
         prefix='reality-' if '--reality' in sys.argv else '';log=open(Path(__file__).parent/(prefix+'xray-server.log'),'wb');clog=open(Path(__file__).parent/(prefix+'xray-client.log'),'wb');runner=node_agent.Runner(binary,cert,key,d/'runtime',listen='127.0.0.1',log=log);client=None
         try:
             if '--reality' in sys.argv:
@@ -67,6 +67,31 @@ def main():
                 runner.reality=dict(sni='local.example',private=private,pub=pub,sid='1234567812345678',target='127.0.0.1:'+str(srv.server_port))
                 profile_node.set_profile(s.path,n['id'],'local.example',pub,'1234567812345678')
                 p=agent.config()
+            # Exercise service entry and a real empty-user Xray -test without public listeners.
+            import node_setup,types,hashlib
+            from unittest.mock import patch
+            class Ready(BaseException):pass
+            binary_data=Path(binary).read_bytes()
+            binary_version=subprocess.check_output([binary,'version'],text=True).split()[1]
+            local=None
+            if runner.reality:
+                local=dict(runner.reality,sni='127.0.0.1')
+                profile_node.set_profile(s.path,n['id'],local['sni'],pub,local['sid'])
+            s.action('customers',c['id'],'toggle',{})
+            args=types.SimpleNamespace(panel=srv.origin,id=n['id'],version=binary_version,sha256=hashlib.sha256(binary_data).hexdigest(),ca=cert,cert=None if local else cert,tls_ca=None if local else cert,reality=bool(local))
+            stage=d/'managed'
+            node_setup.stage(stage,args,n['token'],agent.config(),binary_data,json.dumps(local).encode() if local else key.read_bytes())
+            if os.name=='nt':(stage/'xray').rename(stage/'xray.exe')
+            with patch.object(node_setup,'ROOT',stage),patch.object(node_setup,'DATA',d/'managed-data'),patch.dict(os.environ,CREDENTIALS_DIRECTORY=str(stage/'private')),patch.object(sys,'argv',[]),patch.object(node_agent,'notify_ready',side_effect=Ready):
+                try:node_setup.serve()
+                except Ready:pass
+                else:raise AssertionError('No readiness signal')
+            state=s.report()['nodes'][0]
+            assert state['runtime']=='idle' and state['binary']==binary_version and state['synced'],state['runtime']
+            print('PASS: managed service startup, binary verification, Xray -test, idle HTTPS report')
+            s.action('customers',c['id'],'toggle',{})
+            if runner.reality:profile_node.set_profile(s.path,n['id'],'local.example',pub,'1234567812345678')
+            p=agent.config()
             runner.apply(p);agent.report(p['revision'],'');assert s.report()['nodes'][0]['status']=='online'
             assert runner.proc and runner.proc.poll() is None
             clientcfg={'log':{'loglevel':'debug'},'inbounds':[{'port':socksport,'listen':'127.0.0.1','protocol':'socks','settings':{'auth':'noauth'}}],

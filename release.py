@@ -4,7 +4,7 @@ import io,sys,zipfile,subprocess,hashlib,json
 from hramctl import version,REPO
 FILES=['VERSION','server.py','migrate.py','manage.py','checkout.py','bot.py','profile_node.py','node_agent.py','LICENSE','THIRD_PARTY.txt']+['public/'+x for x in ('app.js','index.html','portal.html','portal.js','style.css','icon.svg','qrcode.js')]
 UNITS=['hramservers.service','hramservers-recover.service','hramservers-update.service','hramservers-update.timer']
-SOURCE=FILES+['hramctl.py','launch.py','install.sh','uninstall.sh','lifecycle.py','release.py','import_db.py','README.md','QA.md','CHANGELOG.md','RELEASE.md','.gitignore','.gitattributes','.github/workflows/ci.yml']+['linux/'+f for f in ['hramctl',*UNITS]]+['tests/'+f for f in ('browser.cjs','e2e.py','test_integration.py','test_updates.py','test_lifecycle.py','xray_loopback.py')]
+SOURCE=FILES+['node_setup.py','NODE.md','linux/hramnode.service','tests/test_node.py','hramctl.py','launch.py','install.sh','uninstall.sh','lifecycle.py','release.py','import_db.py','README.md','QA.md','CHANGELOG.md','RELEASE.md','.gitignore','.gitattributes','.github/workflows/ci.yml']+['linux/'+f for f in ['hramctl',*UNITS]]+['tests/'+f for f in ('browser.cjs','e2e.py','test_integration.py','test_updates.py','test_lifecycle.py','xray_loopback.py')]
 def source_zip(root):
     data=io.BytesIO()
     if hashlib.sha256((root/'LICENSE').read_bytes()).hexdigest()!='8486a10c4393cee1c25392769ddd3b2d6c242d6ec7928e1414efff7dfb2f07ef':raise ValueError('Invalid LICENSE')

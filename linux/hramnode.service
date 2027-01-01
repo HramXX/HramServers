@@ -1,0 +1,35 @@
+[Unit]
+Description=HramServers dedicated Xray node
+After=network-online.target
+Wants=network-online.target
+StartLimitIntervalSec=300
+StartLimitBurst=4
+[Service]
+Type=notify
+User=hramnode
+Group=hramnode
+WorkingDirectory=/var/lib/hramnode
+ExecStart=/usr/bin/python3 -EBs /opt/hramnode/current/node_setup.py serve
+LoadCredential=token:/opt/hramnode/current/private/token
+LoadCredential=material:/opt/hramnode/current/private/material
+UMask=0077
+Restart=on-failure
+RestartSec=20
+TimeoutStartSec=80
+TimeoutStopSec=15
+KillMode=control-group
+NoNewPrivileges=yes
+CapabilityBoundingSet=CAP_NET_BIND_SERVICE
+AmbientCapabilities=CAP_NET_BIND_SERVICE
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX AF_NETLINK
+PrivateDevices=yes
+ProtectHome=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+ReadWritePaths=/var/lib/hramnode
+LimitCORE=0
+[Install]
+WantedBy=multi-user.target

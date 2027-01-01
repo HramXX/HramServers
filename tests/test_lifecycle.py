@@ -88,3 +88,31 @@ class Lifecycle(unittest.TestCase):
             self.assertEqual((app/'THIRD_PARTY.txt').read_bytes(),(ROOT/'THIRD_PARTY.txt').read_bytes())
             self.assertTrue((app/'source.zip').is_file())
             s.detach()
+
+class PortChecks(unittest.TestCase):
+    def test_live_listener(self):
+        import socket
+        with socket.socket() as listener:
+            listener.setsockopt(socket.SOL_SOCKET,socket.SO_REUSEADDR,1)
+            listener.bind(('127.0.0.1',0));listener.listen()
+            with self.assertRaisesRegex(SystemExit,'занят'):
+                lc.check_port(listener.getsockname()[1])
+    @unittest.skipUnless(sys.platform.startswith('linux'),'Linux TIME_WAIT semantics')
+    def test_reuse_time_wait(self):
+        import socket,errno
+        with socket.socket() as listener:
+            listener.setsockopt(socket.SOL_SOCKET,socket.SO_REUSEADDR,1)
+            listener.bind(('127.0.0.1',0));listener.listen()
+            address=listener.getsockname()
+            with socket.create_connection(address,timeout=3) as client:
+                conn,_=listener.accept()
+                with conn:
+                    conn.settimeout(3)
+                    conn.shutdown(socket.SHUT_WR)
+                    self.assertEqual(client.recv(1),b'')
+                    client.shutdown(socket.SHUT_WR)
+                    self.assertEqual(conn.recv(1),b'')
+        with socket.socket() as plain:
+            with self.assertRaises(OSError) as e:plain.bind(address)
+            self.assertEqual(e.exception.errno,errno.EADDRINUSE)
+        lc.check_port(address[1])
