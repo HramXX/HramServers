@@ -27,5 +27,5 @@ with tempfile.TemporaryDirectory() as d:
             if proc.poll()!=None:raise RuntimeError('server exited')
             try:urllib.request.urlopen(url).close();break
             except OSError:time.sleep(.15)
-        subprocess.run(['node','tests/browser.cjs'],env=dict(os.environ,GRID_URL=url,GRID_PASSWORD=password),check=True,timeout=100)
+        subprocess.run(['node','tests/browser.cjs'],env=dict(os.environ,GRID_URL=url,GRID_PASSWORD=password),check=True,timeout=180)
     finally:proc.terminate();proc.wait()

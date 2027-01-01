@@ -3,7 +3,7 @@ const container=document.getElementById('portal'),secret=location.pathname.split
 const el=(tag,cls,txt)=>{const x=document.createElement(tag);if(cls)x.className=cls;if(txt)x.textContent=txt;return x};
 function button(txt,value){const b=el('button','btn primary',txt);b.addEventListener('click',async()=>{try{await navigator.clipboard.writeText(value);b.textContent='Скопировано'}catch{b.textContent='Не удалось. Выделите ссылку вручную.'}});return b}
 function layout(data){
- const panel=el('section','portal-main block stack'),label=el('div','eyebrow','HRAM / PRIVATE ACCESS');
+ const panel=el('section','portal-main block stack'),label=el('div','eyebrow','Личный профиль');
  panel.append(label,el('h1','','Ваш персональный доступ'));
  panel.append(el('p','muted','Ссылка принадлежит только вам. Не передавайте её третьим лицам.'));
  if(!data){panel.append(el('p','error','Подписка недоступна. Обратитесь к администратору.'));container.replaceChildren(container.querySelector('header'),panel);return}
