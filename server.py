@@ -1,4 +1,5 @@
 """HramServers control plane. Independent implementation; Python standard library."""
+import access
 import argparse, base64, datetime as dt, hashlib, hmac, http.cookies, http.server, json, os, re, secrets, sqlite3, time, urllib.parse, uuid
 from pathlib import Path
 from contextlib import contextmanager
@@ -7,6 +8,8 @@ VERSION=(ROOT/"VERSION").read_text().strip()
 SCHEMA="""
 PRAGMA foreign_keys=ON;
 CREATE TABLE IF NOT EXISTS referrals(customer TEXT PRIMARY KEY REFERENCES customers(id) ON DELETE CASCADE,sponsor TEXT REFERENCES customers(id) ON DELETE CASCADE);
+CREATE TABLE IF NOT EXISTS reminders(customer TEXT PRIMARY KEY REFERENCES customers(id) ON DELETE CASCADE,
+    expiry INTEGER NOT NULL, expired INTEGER NOT NULL, marked INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS diagnostics(node TEXT PRIMARY KEY REFERENCES nodes(id) ON DELETE CASCADE, runtime TEXT, binary TEXT);
 CREATE TABLE IF NOT EXISTS reality(node TEXT PRIMARY KEY REFERENCES nodes(id) ON DELETE CASCADE,sni TEXT,pub TEXT,sid TEXT);
 CREATE TABLE IF NOT EXISTS viewers(login TEXT PRIMARY KEY,salt TEXT,password TEXT);
@@ -46,8 +49,9 @@ class Store:
     def __init__(self,path):
         self.path=path
         with self.db() as c:
-            c.executescript(SCHEMA)
+            c.executescript(SCHEMA+access.SCHEMA)
             c.execute("BEGIN IMMEDIATE")
+            access.migrate(c)
             for table,column,kind in [('customers','team',"TEXT DEFAULT ''"),('customers','quota','INTEGER DEFAULT 0'),('nodes','scope',"TEXT DEFAULT ''")]:
                 if column not in [row[1] for row in c.execute(f"PRAGMA table_info({table})")]:
                     c.execute(f"ALTER TABLE {table} ADD COLUMN {column} {kind} NOT NULL")
@@ -62,6 +66,10 @@ class Store:
         c.row_factory=sqlite3.Row
         c.execute('PRAGMA foreign_keys=ON')
         try:
+            principal=access.current.get()
+            if principal:
+                c.execute("BEGIN IMMEDIATE")
+                if principal!=access.resolve(c,principal.key,principal.role=='api'):raise access.Unauthorized()
             yield c
             c.commit()
         except:
@@ -72,12 +80,19 @@ class Store:
         salt=secrets.token_hex(16)
         with self.db() as c:
             c.execute('INSERT INTO admin VALUES(1,?,?,?)',(clean(login,64),salt,password_hash(password,salt)))
-    def audit(self,c,a,d):c.execute('INSERT INTO audit(action,description,created) VALUES(?,?,?)',(a,d,now()))
+            self.audit(c,'Владелец создан',clean(login,64))
+    def audit(self,c,a,d,actor=None):
+        principal=access.current.get()
+        actor=actor or (principal.actor if principal else 'local-cli')
+        c.execute('INSERT INTO audit(action,description,created,actor) VALUES(?,?,?,?)',(a,d,now(),actor))
     def list(self,c,query,args=()):return [dict(x) for x in c.execute(query,args)]
     def report(self):
         with self.db() as c:
             customers=self.list(c,'SELECT customers.id,customers.name,(SELECT sponsor FROM referrals WHERE customer=customers.id) AS sponsor,(SELECT COUNT(*) FROM referrals WHERE sponsor=customers.id) AS invites,team,quota,email,plan,expires,enabled,note,created,plans.name AS plan_name FROM customers LEFT JOIN plans ON plans.id=customers.plan ORDER BY customers.created DESC,customers.name')
+            marks={r['customer']:r for r in c.execute('SELECT * FROM reminders')}
             for x in customers:
+                mark=marks.get(x['id'])
+                x['handled']=mark['marked'] if mark and mark['expiry']==x['expires'] and mark['expired']==int(x['expires']<=now()) else None
                 x['status']='paused' if not x['enabled'] else 'expired' if x['expires']<=now() else 'active'
                 usage=c.execute('SELECT COALESCE(SUM(up),0),COALESCE(SUM(down),0) FROM traffic WHERE customer=?',(x['id'],)).fetchone();x['up'],x['down']=usage
                 if x['status']=='active' and x['quota'] and sum(usage)>=x['quota']:x['status']='limited'
@@ -118,6 +133,7 @@ class Store:
                 else:c.execute('INSERT INTO plans VALUES(?,?,?,?,?)',(key,*a))
             elif entity=='customers':
                 plan=b.get('plan') or None
+                if ident and 'plan' not in b:plan=c.execute('SELECT plan FROM customers WHERE id=?',(ident,)).fetchone()[0]
                 if plan and not c.execute('SELECT id FROM plans WHERE id=?',(plan,)).fetchone():raise ValueError('Тариф не найден')
                 a=(clean(b.get('name')),clean(b.get('email',''),200,False),plan,integer(b.get('expires'),0,4102444800),flag(b.get('enabled')),clean(b.get('note',''),1000,False))
                 if ident:c.execute('UPDATE customers SET name=?,email=?,plan=?,expires=?,enabled=?,note=? WHERE id=?',(*a,key))
@@ -177,7 +193,7 @@ class Store:
             raise ValueError('Неизвестная операция')
     def invoice(self,b):
         with self.db() as c:
-            c.execute('BEGIN IMMEDIATE')
+            if not c.in_transaction:c.execute('BEGIN IMMEDIATE')
             if 'id' in b:
                 key=clean(b['id'])
                 state=clean(b.get('state'))
@@ -196,7 +212,7 @@ class Store:
         if not isinstance(ids,list) or not 1<=len(ids)<=300 or not all(isinstance(i,str) for i in ids) or len(set(ids))!=len(ids):raise ValueError('Выберите от 1 до 300 клиентов')
         op=b.get('op')
         with self.db() as c:
-            c.execute('BEGIN IMMEDIATE')
+            if not c.in_transaction:c.execute('BEGIN IMMEDIATE')
             for key in ids:
                 if op=='renew':sql='expires=max(expires,?)+?';args=(now(),integer(b.get('days'),1,3650)*86400)
                 elif op=='team':sql='team=?';args=(clean(b.get('team'),64,False),)
@@ -223,6 +239,8 @@ class Store:
             if not n or not hmac.compare_digest(n['token_hash'],digest(t)):return None
             if b is not None:
                 c.execute('UPDATE nodes SET heartbeat=?,revision=?,error=? WHERE id=?',(now(),clean(b.get('revision',''),100,False),clean(b.get('error',''),400,False),ident))
+                if n['revision']!=b.get('revision','') or n['error']!=b.get('error',''):
+                    self.audit(c,'Синхронизация узла','Ошибка' if b.get('error') else 'Применена ревизия','node/'+ident)
                 runtime=b.get('runtime','unknown')
                 binary=clean(b.get('binary',''),40,False)
                 if runtime not in ('unknown','running','idle','disabled','error') or (binary and not re.fullmatch(r'[0-9]+[.][0-9]+[.][0-9]+',binary)):raise ValueError('Неверный отчёт')
@@ -268,10 +286,6 @@ class HTTP(http.server.BaseHTTPRequestHandler):
             ck=http.cookies.SimpleCookie(self.headers.get('Cookie',''))
             return ck['hram_session'].value
         except (KeyError,http.cookies.CookieError):return ''
-    def authorized(self):
-        t=self.session()
-        if not t:return False
-        with self.server.store.db() as c:return bool(c.execute('SELECT digest FROM sessions WHERE digest=? AND expires>?',(digest(t),now())).fetchone())
     def browser_post(self):
         if self.headers.get('X-Hram-Request')!='1':return False
         origin=self.headers.get('Origin')
@@ -312,45 +326,107 @@ class HTTP(http.server.BaseHTTPRequestHandler):
             t=self.headers.get('Authorization','').removeprefix('Bearer ')
             v=s.node_sync(n[1],t,self.body() if method=='POST' else None)
             return self.respond(200,v) if v is not None else self.respond(401,{'error':'Узел не авторизован'})
-        if method=='POST' and not self.browser_post():return self.respond(403,{'error':'Запрос отклонён'})
+        header=self.headers.get('Authorization')
+        if header is not None and not re.fullmatch('Bearer hsk_[a-zA-Z0-9_-]{43}',header):raise access.Unauthorized()
+        if method=='POST' and header is None and not self.browser_post():raise access.Forbidden()
         if method=='POST' and path=='/api/login':
+            if header:raise access.Forbidden()
             b=self.body()
+            ip=self.client_address[0];stamp=time.monotonic()
+            with self.server.login_lock:
+                attempts=[x for x in self.server.attempts.get(ip,[]) if stamp-x<60]
+                if len(attempts)>=10:return self.respond(429,{'error':'Повторите через минуту'})
+                attempts.append(stamp);self.server.attempts[ip]=attempts
+            with s.db() as c:a=access.account(c,b.get('login'))
+            password=clean(b.get('password',''),256,False)
+            valid=hmac.compare_digest(password_hash(password,a['salt'] if a else '00'*16),a['password'] if a else '0'*64)
+            if not a or not valid:return self.respond(401,{'error':'Неверные данные входа'})
+            t=token()
             with s.db() as c:
-                a=c.execute('SELECT * FROM admin WHERE id=1').fetchone()
-                viewer=a is not None and b.get('login')!=a['login']
-                if viewer:a=c.execute('SELECT * FROM viewers WHERE login=?',(clean(b.get('login')),)).fetchone()
-                ip=self.client_address[0]
-                stamp=time.monotonic()
-                with self.server.login_lock:
-                    attempts=[x for x in self.server.attempts.get(ip,[]) if stamp-x<60]
-                    if len(attempts)>=10:return self.respond(429,{'error':'Повторите через минуту'})
-                    attempts.append(stamp);self.server.attempts[ip]=attempts
-                p=clean(b.get('password',''),256,False)
-                salt=a['salt'] if a else '00'*16
-                valid=hmac.compare_digest(password_hash(p,salt),a['password'] if a else '0'*64)
-                if not a or a['login']!=b.get('login') or not valid:return self.respond(401,{'error':'Неверные данные входа'})
-                t=token();c.execute('DELETE FROM sessions WHERE expires<=?',(now(),));c.execute('INSERT INTO sessions VALUES(?,?)',(digest(t),now()+43200))
-                if viewer:c.execute("INSERT INTO readonly_sessions VALUES(?,?)",(digest(t),a['login']))
+                c.execute('BEGIN IMMEDIATE')
+                if access.account(c,a['login'])!=a:raise access.Unauthorized()
+                access.issue_session(c,a,t)
+                s.audit(c,'Вход','Веб-сессия',a['role']+'/'+a['login']+' #'+a['uid'])
             return self.respond(200,{'ok':True},headers={'Set-Cookie':'hram_session='+t+'; HttpOnly; SameSite=Strict; Path=/; Max-Age=43200'+('; Secure' if self.server.origin else '')})
-        if not self.authorized():return self.respond(401,{'error':'Войдите в систему'})
-        with s.db() as c:
-            role=c.execute("SELECT login FROM sessions LEFT JOIN readonly_sessions USING(digest) WHERE digest=? AND expires>?",(digest(self.session()),now())).fetchone()
-            if not role:return self.respond(401,{'error':'Войдите снова'})
-            viewer=role['login']
-        if method=='GET' and path=='/api/state':return self.respond(200,dict(s.report(),viewer=bool(viewer),version=VERSION,updates=update_status()))
+        raw=header[7:] if header else self.session()
+        if not raw:raise access.Unauthorized()
+        with s.db() as c:p=access.resolve(c,digest(raw),bool(header),refresh=path not in ('/api/state','/api/session'))
+        marker=access.current.set(p)
+        try:return self.protected(method,path,s,p)
+        finally:access.current.reset(marker)
+    def protected(self,method,path,s,p):
+        if (path=='/api/session' and method=='GET') or (path=='/api/activity' and method=='POST'):
+            if p.role=='api':raise access.Forbidden()
+            if method=='POST':self.body()
+            return self.respond(200,{'role':p.role})
+        if path=='/api/access':
+            access.only_owner(p)
+            body=self.body() if method=='POST' else None
+            with s.db() as c:
+                result=access.directory(c,p) if method=='GET' else access.manage(c,p,body,s.audit,password_hash)
+            return self.respond(200,result)
+        if method=='GET' and path=='/api/state':
+            data=access.restrict(p,s.report())
+            if p.owner:
+                with s.db() as c:data['access']=access.directory(c,p)
+                data['updates']=update_status()
+            return self.respond(200,dict(data,version=VERSION))
+        section=re.fullmatch('/api/(export/)?(customers|nodes|plans|finance|stats|queue)',path)
+        if method=='GET' and section:
+            name=section[2]
+            access.guard(p,('customers' if name=='queue' else name)+'.read')
+            if section[1]:access.guard(p,'export')
+            data=access.restrict(p,s.report())
+            if name=='finance':result={key:data[key] for key in ('ledger','invoices')}
+            elif name=='stats':
+                result={key:[{k:row[k] for k in ('id','up','down')} for row in data[key]] for key in ('customers','nodes')}
+            elif name=='queue':
+                result=sorted([dict(id=x['id'],name=x['name'],expires=x['expires'],handled=x['handled']) for x in data['customers'] if x['enabled'] and x['expires']<=now()+7*86400],key=lambda x:x['expires'])
+            else:result=data[name]
+            if section[1]:
+                if name=='nodes':
+                    for row in result:
+                        for field in ('profile','revision','expected','error'):row.pop(field,None)
+                with s.db() as c:s.audit(c,'Экспорт JSON',name)
+                return self.respond(200,result,headers={'Content-Disposition':'attachment; filename="grid-'+name+'.json"'})
+            return self.respond(200,result)
         if method=='POST' and path=='/api/logout':
-            with s.db() as c:c.execute('DELETE FROM sessions WHERE digest=?',(digest(self.session()),))
+            if p.role=='api':raise access.Forbidden()
+            with s.db() as c:
+                c.execute('DELETE FROM web_sessions WHERE id=?',(p.id,))
+                s.audit(c,'Выход','Веб-сессия')
             return self.respond(200,{},headers={'Set-Cookie':'hram_session=; HttpOnly; SameSite=Strict; Path=/; Max-Age=0'+('; Secure' if self.server.origin else '')})
-        if viewer:return self.respond(403,{'error':'Только просмотр'})
-        if method=='POST' and path=='/api/invoices':return self.respond(200,s.invoice(self.body()))
+        if method=='POST' and path=='/api/invoices':
+            access.guard(p,'finance.write')
+            return self.respond(200,s.invoice(self.body()))
         if method=='GET' and re.fullmatch(r'/api/customers/[a-f0-9-]+/subscription',path):
+            access.guard(p,'customers.secret')
             with s.db() as c:
                 a=c.execute('SELECT secret FROM customers WHERE id=?',(path.split('/')[3],)).fetchone()
                 if not a:return self.respond(404,{'error':'Клиент не найден'})
+                s.audit(c,'Выдана ссылка',path.split('/')[3])
                 url=c.execute("SELECT value FROM settings WHERE key='public_url'").fetchone()[0] or self.server.origin or ('http://127.0.0.1:'+str(self.server.server_address[1]))
                 return self.respond(200,{'url':url+'/s/'+a['secret'],'portal':url+'/portal/'+a['secret']})
-        if method=='POST' and path=='/api/batch':return self.respond(200,s.batch(self.body()))
+        if method=='POST' and path=='/api/reminders':
+            access.guard(p,'customers.write')
+            b=self.body()
+            key=clean(b.get('id'),64)
+            done=flag(b.get('done'))
+            with s.db() as c:
+                row=c.execute('SELECT * FROM customers WHERE id=? AND enabled=1',(key,)).fetchone()
+                stamp=now()
+                if not row or row['expires']>stamp+7*86400 or b.get('expires')!=row['expires'] or flag(b.get('expired'))!=int(row['expires']<=stamp):
+                    return self.respond(409,{'error':'Срок изменился. Обновите очередь.'})
+                if done:
+                    c.execute('INSERT OR REPLACE INTO reminders VALUES(?,?,?,?)',(key,row['expires'],int(row['expires']<=stamp),stamp))
+                else:c.execute('DELETE FROM reminders WHERE customer=?',(key,))
+                s.audit(c,'Напоминание обработано' if done else 'Возврат в очередь',key)
+            return self.respond(200,{})
+        if method=='POST' and path=='/api/batch':
+            access.guard(p,'customers.write')
+            return self.respond(200,s.batch(self.body()))
         if method=='POST' and path=='/api/settings':
+            access.only_owner(p)
             b=self.body();name=clean(b.get('company'),60);url=clean(b.get('public_url',''),250,False).rstrip('/')
             if url and not re.fullmatch(r'https://[a-zA-Z0-9.-]+(?::[0-9]{1,5})?',url):raise ValueError('Публичный адрес должен быть HTTPS')
             with s.db() as c:
@@ -358,10 +434,18 @@ class HTTP(http.server.BaseHTTPRequestHandler):
             return self.respond(200,{})
         m=re.fullmatch(r'/api/(customers|nodes|plans|ledger)(?:/([a-f0-9-]+))?(?:/([a-z]+))?',path)
         if method=='POST' and m:
-            b=self.body();return self.respond(200,s.action(m[1],m[2],m[3],b) if m[3] else s.change(m[1],m[2],b))
+            area='finance' if m[1]=='ledger' else m[1]
+            access.guard(p,area+'.write')
+            if area=='nodes' and m[3] not in ('toggle','delete'):access.guard(p,'nodes.secret')
+            if area=='customers' and m[3]=='rotate':access.guard(p,'customers.secret')
+            b=self.body()
+            if area=='customers' and 'plan' in b:access.guard(p,'plans.read')
+            return self.respond(200,s.action(m[1],m[2],m[3],b) if m[3] else s.change(m[1],m[2],b))
         return self.respond(404,{'error':'Не найдено'})
     def handle_method(self,method):
         try:self.dispatch(method)
+        except access.Forbidden:self.respond(403,{'error':'Недостаточно прав'})
+        except access.Unauthorized:self.respond(401,{'error':'Войдите в систему'})
         except (TypeError,KeyError,json.JSONDecodeError):self.respond(400,{'error':'Проверьте значения полей'})
         except ValueError as e:self.respond(400,{'error':str(e)[:200] or 'Проверьте значения полей'})
         except sqlite3.IntegrityError:self.respond(409,{'error':'Дубликат или запись используется'})

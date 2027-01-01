@@ -263,3 +263,7 @@ release-artifacts/
 node-secrets/
 reality.json
 private/
+
+# Private export files
+exports/
+export-*.json

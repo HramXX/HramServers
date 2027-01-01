@@ -13,6 +13,8 @@ def transfer(source,target,login,password):
         s=server.Store(db)
         with s.db() as c:
             c.execute('DELETE FROM viewers')
+            c.execute('DELETE FROM api_keys')
+            c.execute('DELETE FROM web_sessions')
             c.execute('DELETE FROM admin')
             s.audit(c,'Offline migration','Administrator replaced')
         s.init(login,password)

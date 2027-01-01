@@ -7,7 +7,12 @@ assert.match(await (await ctx.request.get(base+'/LICENSE')).text(),/GNU AFFERO/)
 
 await page.locator('[name=login]').fill('qa');await page.locator('[name=password]').fill('wrong');await page.getByRole('button',{name:'Войти'}).click();await page.getByText('Неверные данные входа').waitFor();
 await page.locator('[name=password]').fill(process.env.GRID_PASSWORD);await page.getByRole('button',{name:'Войти'}).click();await page.getByRole('heading',{name:'Операционный центр'}).waitFor();await shot('dashboard');
-await page.getByRole('button',{name:'Клиенты',exact:true}).click();await page.getByRole('heading',{name:'Подписчики'}).waitFor();await shot('customers');
+await page.getByRole('button',{name:'Клиенты',exact:true}).click();await page.getByRole('heading',{name:'Подписчики'}).waitFor();await shot('customers')
+await page.getByRole('button',{name:'Напоминание',exact:true}).first().click()
+assert.ok(!(await page.locator('#notice-text').innerText()).includes('http'))
+await page.getByRole('button',{name:'Отметить обработанным'}).click()
+await page.getByText(/Обработано/).first().waitFor()
+
 await page.getByRole('button',{name:'Добавить клиента'}).click();await page.locator('dialog input[name=name]').fill('QA '+Date.now());const name=await page.locator('dialog input[name=name]').inputValue();await page.locator('dialog select[name=plan]').selectOption({label:'Plus'});await shot('new-customer');await page.locator('dialog button[type=submit]').click();await page.getByText(name,{exact:true}).waitFor();await page.getByRole('textbox',{name:'Поиск'}).fill(name);assert.equal(await page.locator('tbody tr').count(),1);
 await page.locator('.pick').check();await page.getByText('С выбранными').click();await page.locator('dialog select[name=op]').selectOption('team');await page.locator('dialog input[name=team]').fill('qa-group');await page.locator('dialog button[type=submit]').click();await page.getByText(/qa-group/).waitFor();
 await page.getByRole('button',{name:'Открыть'}).click();await page.getByRole('heading',{name,exact:true}).waitFor();await shot('customer-detail');await page.getByRole('button',{name:'Ссылка подписки'}).click();await page.locator("img.qr").waitFor();let url=await page.locator('dialog .token').first().innerText();assert.ok(url.startsWith(base+'/s/'));let response=await ctx.request.get(url);assert.equal(response.status(),200);assert.ok(Buffer.from(await response.text(),'base64').toString().includes('vless://'));const portal=await page.getByRole('link',{name:'Открыть страницу клиента'}).getAttribute('href');const customerTab=await ctx.newPage();await customerTab.goto(portal);await customerTab.getByRole('heading',{name:'Ваш персональный доступ'}).waitFor();await customerTab.getByRole('button',{name:'Копировать подписку'}).waitFor();assert.equal(await customerTab.locator('.portal-node').count(),3);await customerTab.locator('img.qr').waitFor();await customerTab.getByText('Код приглашения').waitFor();await customerTab.screenshot({path:path.join(__dirname,'portal.png'),fullPage:true});await customerTab.close();await page.locator('dialog .window-footer [data-action=close]').click();
@@ -36,12 +41,63 @@ await page.locator('dialog button[type=submit]').click()
 await page.getByText('Оплачен в тесте').waitFor()
 }
 }
+await page.getByRole('button',{name:'Доступ',exact:true}).click()
+await page.getByRole('heading',{name:'Команда и доступ'}).waitFor()
+const workerPass=require('node:crypto').randomBytes(24).toString('hex')
+await page.getByRole('button',{name:'Добавить сотрудника'}).click()
+await page.locator('dialog input[name=login]').fill('reviewer')
+await page.locator('dialog input[name=password]').fill(workerPass)
+await page.locator('dialog button[type=submit]').click()
+await page.getByText('Выберите разрешённые права для этой роли').waitFor()
+await page.locator('dialog input[value="customers.read"]').check()
+await page.locator('dialog button[type=submit]').click()
+await page.getByText('reviewer',{exact:true}).first().waitFor()
+const guest=await browser.newContext({viewport:{width:390,height:844}})
+const staff=await guest.newPage()
+staff.on('pageerror',e=>errors.push(e.message))
+await staff.goto(base+'/')
+await staff.locator('[name=login]').fill('reviewer')
+await staff.locator('[name=password]').fill(workerPass)
+await staff.getByRole('button',{name:'Войти'}).click()
+await staff.getByRole('heading',{name:'Рабочее пространство'}).waitFor()
+assert.equal(await staff.locator('[data-action="nav:nodes"]').count(),0)
+await staff.locator('.rail [data-action="nav:customers"]').click()
+await staff.getByRole('heading',{name:'Подписчики'}).waitFor()
+assert.equal(await staff.locator('[data-action="create:customers"]').count(),0)
+await staff.locator('tbody tr').first().getByRole('button').click()
+assert.equal(await staff.locator('dialog [data-action^="subscription"]').count(),0)
+assert.equal(await staff.locator('dialog [data-action^="renew"]').count(),0)
+assert.ok(!/NaN|undefined/.test(await staff.locator('body').innerText()))
+await page.getByRole('button',{name:'Права',exact:true}).click()
+await page.locator('dialog select[name=role]').selectOption('operator')
+await page.locator('dialog input[value="customers.write"]').check()
+await page.locator('dialog button[type=submit]').click()
+await page.getByText('Оператор · Включён').waitFor()
+assert.equal((await guest.request.get(base+'/api/state')).status(),401)
+await guest.close()
+await page.getByRole('button',{name:'Выпустить токен'}).click()
+await page.locator('dialog input[name=label]').fill('qa-key')
+await page.locator('dialog input[value="plans.read"]').check()
+await page.locator('dialog button[type=submit]').click()
+const firstKey=await page.locator('dialog .token').innerText()
+const useKey=key=>ctx.request.get(base+'/api/plans',{headers:{Authorization:'Bearer '+key}})
+assert.equal((await useKey(firstKey)).status(),200)
+await page.locator('dialog .window-footer [data-action=close]').click()
+await page.getByRole('button',{name:'Заменить',exact:true}).click()
+await page.locator('dialog button[type=submit]').click()
+const nextKey=await page.locator('dialog .token').innerText()
+assert.equal((await useKey(firstKey)).status(),401)
+await page.locator('dialog .window-footer [data-action=close]').click()
+await page.getByRole('button',{name:'Отозвать',exact:true}).click()
+await page.locator('dialog button[type=submit]').click()
+await page.locator('dialog').waitFor({state:'hidden'})
+assert.equal((await useKey(nextKey)).status(),401)
 await page.setViewportSize({width:390,height:844});
-for(const tab of ['Клиенты','Сеть','Тарифы','Финансы','Журнал','Параметры']){
+for(const tab of ['Клиенты','Сеть','Тарифы','Финансы','Журнал','Параметры','Доступ']){
  await page.getByRole('button',{name:tab,exact:true}).click()
  assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),tab)
 }
 await page.getByRole('button',{name:'Обзор',exact:true}).click();await page.getByRole('heading',{name:'Операционный центр'}).waitFor();await shot('mobile');assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));await page.getByRole('button',{name:'Новый клиент'}).click();await shot('mobile-dialog');await page.locator('dialog .window-footer [data-action=close]').click();
-await page.getByRole('button',{name:'Выход'}).click();await page.getByRole('heading',{name:'Вход в панель'}).waitFor();assert.deepEqual(errors,[]);await browser.close();console.log('PASS: login error and success; 7 pages; customer create, search, renew, suspend, revoke, delete; node create/token/disable/delete; mobile width and dialog; logout; zero page errors.');})().catch(e=>{console.error(e);process.exit(1)});
+await page.getByRole('button',{name:'Выход'}).click();await page.getByRole('heading',{name:'Вход в панель'}).waitFor();assert.deepEqual(errors,[]);await browser.close();console.log('PASS: login error and success; 8 pages, staff, access, API rotation and revocation; customer create, search, renew, suspend, revoke, delete; node create/token/disable/delete; mobile width and dialog; logout; zero page errors.');})().catch(e=>{console.error(e);process.exit(1)});
 
 
