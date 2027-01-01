@@ -3,6 +3,7 @@ import argparse, base64, datetime as dt, hashlib, hmac, http.cookies, http.serve
 from pathlib import Path
 from contextlib import contextmanager
 ROOT=Path(__file__).resolve().parent
+VERSION=(ROOT/"VERSION").read_text().strip()
 SCHEMA="""
 PRAGMA foreign_keys=ON;
 CREATE TABLE IF NOT EXISTS referrals(customer TEXT PRIMARY KEY REFERENCES customers(id) ON DELETE CASCADE,sponsor TEXT REFERENCES customers(id) ON DELETE CASCADE);
@@ -214,8 +215,11 @@ class Store:
             profile=c.execute("SELECT sni,pub,sid FROM reality WHERE node=?",(ident,)).fetchone()
             if profile:config['reality']=dict(profile)
             config['revision']=digest(json.dumps(config,sort_keys=True));return config
+def update_status():
+    try:return json.loads(Path('/opt/hramservers/status.json').read_text())
+    except (OSError,ValueError):return dict(channel='—',state='Служба обновлений не настроена',auto=False)
 class HTTP(http.server.BaseHTTPRequestHandler):
-    server_version='HramServers/1.0'
+    server_version='HramServers/'+VERSION
     def log_message(self,fmt,*args):pass # URL paths can contain credentials
     def respond(self,status,payload,kind='application/json',headers=None):
         if kind=='application/json':payload=json.dumps(payload,ensure_ascii=False).encode()
@@ -250,6 +254,9 @@ class HTTP(http.server.BaseHTTPRequestHandler):
     def dispatch(self,method):
         path=urllib.parse.urlsplit(self.path).path
         s=self.server.store
+        if method=='GET' and path=='/healthz':
+            with s.db() as c:ok=c.execute('SELECT count(*) FROM admin').fetchone()[0]==1
+            return self.respond(200 if ok else 503,dict(version=VERSION,ready=ok))
         if method=='GET' and re.fullmatch(r'/portal/[A-Za-z0-9_-]{43}',path):
             return self.respond(200,(ROOT/'public'/'portal.html').read_bytes(),'text/html')
         if method=='GET' and re.fullmatch(r'/api/subscription/[A-Za-z0-9_-]{43}',path):
@@ -293,7 +300,7 @@ class HTTP(http.server.BaseHTTPRequestHandler):
             role=c.execute("SELECT login FROM sessions LEFT JOIN readonly_sessions USING(digest) WHERE digest=? AND expires>?",(digest(self.session()),now())).fetchone()
             if not role:return self.respond(401,{'error':'Войдите снова'})
             viewer=role['login']
-        if method=='GET' and path=='/api/state':return self.respond(200,dict(s.report(),viewer=bool(viewer)))
+        if method=='GET' and path=='/api/state':return self.respond(200,dict(s.report(),viewer=bool(viewer),version=VERSION,updates=update_status()))
         if method=='POST' and path=='/api/logout':
             with s.db() as c:c.execute('DELETE FROM sessions WHERE digest=?',(digest(self.session()),))
             return self.respond(200,{},headers={'Set-Cookie':'hram_session=; HttpOnly; SameSite=Strict; Path=/; Max-Age=0'+('; Secure' if self.server.origin else '')})
@@ -333,22 +340,12 @@ def main():
     import getpass
     p=argparse.ArgumentParser(description='HramServers')
     p.add_argument('--db',default=str(ROOT/'hram.sqlite3'));p.add_argument('--port',type=int,default=4183);p.add_argument('--origin',default='')
-    p.add_argument('--init',action='store_true');p.add_argument('--login',default='admin');p.add_argument('--sample',action='store_true')
+    p.add_argument('--init',action='store_true');p.add_argument('--login',default='admin')
     a=p.parse_args();s=Store(a.db)
     if a.init:
-        s.init(a.login,getpass.getpass('Новый пароль: '));return
-    if a.sample:
-        with s.db() as c:exists=c.execute('SELECT id FROM admin').fetchone()
-        if not exists:
-            s.init('demo-admin','fixture-password')
-            for name,days,price,desc in [('Start',30,19900,'Базовая подписка'),('Plus',90,49900,'Три месяца'),('Year',365,149900,'Годовой доступ')]:
-                s.change('plans',None,dict(name=name,days=days,price=price,description=desc))
-            plans=s.report()['plans']
-            for i,name in enumerate(['Алексей','Мария','Илья','София','Денис','Анна','Михаил','Ольга','Виктор','Никита','Полина','Артём']):
-                u=s.change('customers',None,dict(name=name,email='',plan=plans[i%3]['id'],expires=now()+(i*5-7)*86400,enabled=i!=5,note='Тестовая запись'))
-                if i%2==0:s.change('ledger',None,dict(customer=u['id'],amount=plans[i%3]['price'],note='Тестовая операция'))
-            for name,region,hostname in [('North 01','Хельсинки','north.example.invalid'),('West 01','Франкфурт','west.example.invalid'),('East 01','Варшава','east.example.invalid')]:
-                s.change('nodes',None,dict(name=name,region=region,host=hostname,port=443,enabled=True))
+        password=getpass.getpass('Новый пароль: ')
+        if password!=password.strip() or len(password)>256 or password!=getpass.getpass('Повторите пароль: '):raise SystemExit('Пароли не совпадают или содержат пробелы по краям')
+        s.init(a.login,password);return
     srv=serve(s,a.port,a.origin)
     print(f'HramServers on http://127.0.0.1:{a.port}',flush=True);srv.serve_forever()
 if __name__=='__main__':main()

@@ -1,0 +1,14 @@
+[Unit]
+Description=Verify HramServers releases
+After=network-online.target hramservers-recover.service
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/hramctl timer
+TimeoutStartSec=600
+ProtectSystem=strict
+ReadWritePaths=/opt/hramservers /etc/hramservers /var/lib/hramservers
+PrivateTmp=yes
+ProtectHome=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectControlGroups=yes

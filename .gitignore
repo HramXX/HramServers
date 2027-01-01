@@ -248,3 +248,9 @@ runtime/
 node_modules/
 tests/*.png
 tests/*.log
+
+# Signed test packages and generated release artifacts
+*.sig
+manifest.json
+release-artifacts/
+*.pgdump

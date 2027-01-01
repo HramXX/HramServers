@@ -1,15 +1,30 @@
 import tempfile,subprocess,sys,os,socket,time,urllib.request
 from pathlib import Path
+sys.path.insert(0,str(Path(__file__).resolve().parents[1]))
+import server,secrets
 with tempfile.TemporaryDirectory() as d:
     with socket.socket() as sock:
         sock.bind(('127.0.0.1',0))
         port=str(sock.getsockname()[1])
     url='http://127.0.0.1:'+port
-    proc=subprocess.Popen([sys.executable,'server.py','--db',str(Path(d)/'qa.db'),'--sample','--port',port])
+    password=secrets.token_urlsafe(24)
+    s=server.Store(Path(d)/'qa.db')
+    s.init('qa',password)
+    def populate():
+        for name,days,price,desc in [('Start',30,19900,'Базовая подписка'),('Plus',90,49900,'Три месяца'),('Year',365,149900,'Годовой доступ')]:
+            s.change('plans',None,dict(name=name,days=days,price=price,description=desc))
+        plans=s.report()['plans']
+        for i,name in enumerate(['QA '+str(i) for i in range(12)]):
+            u=s.change('customers',None,dict(name=name,email='',plan=plans[i%3]['id'],expires=server.now()+(i*5-7)*86400,enabled=i!=5,note='Тестовая запись'))
+            if i%2==0:s.change('ledger',None,dict(customer=u['id'],amount=plans[i%3]['price'],note='Тестовая операция'))
+        for name,region,hostname in [('North 01','Хельсинки','north.example.invalid'),('West 01','Франкфурт','west.example.invalid'),('East 01','Варшава','east.example.invalid')]:
+            s.change('nodes',None,dict(name=name,region=region,host=hostname,port=443,enabled=True))
+    populate()
+    proc=subprocess.Popen([sys.executable,'server.py','--db',str(Path(d)/'qa.db'),'--port',port])
     try:
         for i in range(60):
             if proc.poll()!=None:raise RuntimeError('server exited')
             try:urllib.request.urlopen(url).close();break
             except OSError:time.sleep(.15)
-        subprocess.run(['node','tests/browser.cjs'],env=dict(os.environ,GRID_URL=url),check=True,timeout=100)
+        subprocess.run(['node','tests/browser.cjs'],env=dict(os.environ,GRID_URL=url,GRID_PASSWORD=password),check=True,timeout=100)
     finally:proc.terminate();proc.wait()

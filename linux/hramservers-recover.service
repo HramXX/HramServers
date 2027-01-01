@@ -1,0 +1,11 @@
+[Unit]
+Description=Restore interrupted HramServers transaction at boot
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/local/sbin/hramctl boot
+TimeoutStartSec=180
+ProtectSystem=strict
+ReadWritePaths=/opt/hramservers /etc/hramservers /var/lib/hramservers
+ProtectHome=yes
+PrivateTmp=yes

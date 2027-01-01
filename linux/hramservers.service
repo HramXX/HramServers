@@ -1,0 +1,24 @@
+[Unit]
+Description=HramServers panel
+Requires=hramservers-recover.service
+After=hramservers-recover.service network.target
+[Service]
+User=hramservers
+Group=hramservers
+WorkingDirectory=/var/lib/hramservers
+UMask=0077
+ExecStart=/usr/bin/python3 -EBs /opt/hramservers/launch.py
+Restart=on-failure
+RestartSec=5
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+ProtectSystem=strict
+ReadWritePaths=/var/lib/hramservers
+ProtectHome=yes
+ProtectKernelTunables=yes
+ProtectControlGroups=yes
+PrivateDevices=yes
+PrivateTmp=yes
+RestrictAddressFamilies=AF_INET AF_UNIX
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,24 @@
+name: panel
+on: [push, pull_request]
+permissions:
+  contents: read
+jobs:
+  tests:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: |
+          bash -n install.sh
+          bash -n uninstall.sh
+          sh -n linux/hramctl
+          python3 -m compileall -q .
+          python3 -m unittest discover tests -v
+          node --check public/app.js
+          node --check public/portal.js
+      - run: |
+          npm install --ignore-scripts --no-save playwright@1.51.1
+          npx playwright install --with-deps chromium
+          GRID_BROWSER=chromium python3 tests/e2e.py

@@ -1,3 +1,4 @@
+import secrets
 import os,sys,ssl,subprocess,tempfile,time,socket,threading,urllib.request,urllib.error,json,http.server,http.cookiejar,base64
 from pathlib import Path
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]))
@@ -38,7 +39,7 @@ def main():
     with tempfile.TemporaryDirectory() as tmp:
         d=Path(tmp);cert=d/'cert.pem';key=d/'key.pem'
         subprocess.run([openssl,'req','-x509','-newkey','rsa:2048','-sha256','-nodes','-days','1','-subj','/CN=localhost','-addext','subjectAltName=DNS:localhost,IP:127.0.0.1','-keyout',str(key),'-out',str(cert)],check=True,capture_output=True)
-        s=server.Store(d/'data.sqlite3');s.init('admin','isolated-qa-pass')
+        s=server.Store(d/'data.sqlite3');s.init('admin',secrets.token_urlsafe(24))
         origin=http.server.ThreadingHTTPServer(('127.0.0.1',0),Origin);threading.Thread(target=origin.serve_forever,daemon=True).start()
         vpnport,socksport=port(),port()
         # Test-only explicit firewall exception, restricted to the temporary local HTTP origin.
@@ -85,10 +86,15 @@ def main():
             else:raise AssertionError('quota')
             with s.db() as db:db.execute('UPDATE customers SET quota=0')
             runner.apply(agent.config())
-            if runner.reality:
-                client.terminate();client.wait(timeout=10)
-                client=subprocess.Popen([binary,'run','-config',str(cp)],stdout=clog,stderr=clog);time.sleep(.8)
-            fetch_socks(socksport,origin.server_port)
+            assert client.poll() is None
+            before=client.pid
+            for attempt in range(3):
+                try:fetch_socks(socksport,origin.server_port);break
+                except OSError:
+                    if attempt==2:raise
+                    time.sleep(1)
+            assert client.pid==before and client.poll() is None
+            print('PASS same client after quota reset, attempt',attempt+1)
             s.action('customers',c['id'],'toggle',{});p=agent.config();assert p['users']==[];runner.apply(p);agent.report(p['revision'],'')
             try:fetch_socks(socksport,origin.server_port)
             except (OSError,TimeoutError):print('PASS: revoked customer cannot access origin')

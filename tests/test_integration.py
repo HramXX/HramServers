@@ -1,10 +1,11 @@
+import secrets
 import sys, tempfile, unittest, threading, json, urllib.request, urllib.error, http.cookiejar, base64, time
 from pathlib import Path
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]))
 import server,node_agent
 class Integration(unittest.TestCase):
     def setUp(self):
-        self.temp=tempfile.TemporaryDirectory();self.store=server.Store(Path(self.temp.name)/'test.sqlite3');self.store.init('test','a-safe-password-123')
+        self.pw=secrets.token_urlsafe(32);self.viewer=secrets.token_urlsafe(32);self.temp=tempfile.TemporaryDirectory();self.store=server.Store(Path(self.temp.name)/'test.sqlite3');self.store.init('test',self.pw)
         self.http=server.serve(self.store,0);self.thread=threading.Thread(target=self.http.serve_forever,daemon=True);self.thread.start()
         self.base='http://127.0.0.1:'+str(self.http.server_port);self.jar=http.cookiejar.CookieJar();self.client=urllib.request.build_opener(urllib.request.HTTPCookieProcessor(self.jar))
     def tearDown(self):
@@ -42,15 +43,16 @@ class Integration(unittest.TestCase):
         self.assertEqual(next(x for x in self.store.report()['customers'] if x['id']==a)['invites'],1)
         bill=self.req('/api/invoices',dict(customer=a,amount=123))
         import checkout
+        fixture_session='cs_test_'+secrets.token_hex(12)
         def sandbox(method,path,fields,key):
-            return dict(id='cs_test_abc',livemode=False,client_reference_id=bill['id'],amount_total=123,currency='rub',payment_status='paid',url='https://example.invalid')
-        with self.assertRaises(ValueError):checkout.checkout(self.store,bill['id'],'sk_live_invalid',api=sandbox)
-        sid,_=checkout.checkout(self.store,bill['id'],'sk_test_local',api=sandbox)
-        checkout.checkout(self.store,bill['id'],'sk_test_local',sid,api=sandbox)
+            return dict(id=fixture_session,livemode=False,client_reference_id=bill['id'],amount_total=123,currency='rub',payment_status='paid',url='https://example.invalid')
+        with self.assertRaises(ValueError):checkout.checkout(self.store,bill['id'],'invalid',api=sandbox)
+        sid,_=checkout.checkout(self.store,bill['id'],'sk_test_'+secrets.token_hex(10),api=sandbox)
+        checkout.checkout(self.store,bill['id'],'sk_test_'+secrets.token_hex(10),sid,api=sandbox)
         self.req('/api/invoices',dict(id=bill['id'],state='test_paid'),400)
         self.assertFalse(self.store.report()['ledger'])
-        manage.viewer(self.store.path,'audit','read-only-user-password')
-        self.req('/api/login',dict(login='audit',password='read-only-user-password'))
+        manage.viewer(self.store.path,'audit',self.viewer)
+        self.req('/api/login',dict(login='audit',password=self.viewer))
         self.assertTrue(self.req('/api/state')['viewer'])
         self.req('/api/batch',dict(ids=[a],op='pause'),403)
         self.req('/api/customers/'+a+'/subscription',expect=403)
@@ -61,13 +63,13 @@ class Integration(unittest.TestCase):
         restored=backup.with_suffix('.restored')
         manage.snapshot(backup,restored)
         self.assertEqual(next(x for x in server.Store(restored).report()['customers'] if x['id']==a)['quota'],42)
-    def login(self):self.req('/api/login',{'login':'test','password':'a-safe-password-123'})
+    def login(self):self.req('/api/login',{'login':'test','password':self.pw})
     def plan(self):return self.req('/api/plans',{'name':'Plus','days':30,'price':29900,'description':'Test'})['id']
     def customer(self,p):return self.req('/api/customers',{'name':'Alice <script>','email':'','plan':p,'expires':server.now()+4000,'enabled':True,'note':'test'})['id']
     def node(self):return self.req('/api/nodes',{'name':'North','region':'Test','host':'test.example.invalid','port':8443,'enabled':True})
     def test_auth_csrf_logout(self):
         self.req('/api/state',expect=401);self.req('/api/login',{'login':'test','password':'bad'},expect=401)
-        self.req('/api/login',{'login':'test','password':'a-safe-password-123'},expect=403,headers={'Origin':'https://other.invalid'})
+        self.req('/api/login',{'login':'test','password':self.pw},expect=403,headers={'Origin':'https://other.invalid'})
         self.login();self.assertEqual(len(self.jar),1);self.req('/api/state')
         self.req('/api/logout',{});self.req('/api/state',expect=401)
     def test_full_workflow(self):
