@@ -86,11 +86,29 @@ class Billing(unittest.TestCase):
         self.assertFalse({'orders','payment','amount','currency','session','code','email','ledger','price','inbox'} & public.keys())
         self.assertNotIn(x['id'],str(public))
         self.call('/api/cabinet/login',dict(code=self.me()['subscription'].split('/')[-1]),status=401)
+    def test_signature_window(self):
+        ts=server.now()
+        with patch.object(billing,'now',return_value=ts):
+            for delta in (-300,300):
+                with self.subTest(delta=delta):
+                    event=lab_provider.event(self.order())
+                    self.hook(event,401,stamp=ts+(-301 if delta<0 else 301))
+                    self.assertEqual(self.hook(event,stamp=ts+delta)['state'],'paid')
+
+    def test_signature_second_rollover(self):
+        event=lab_provider.event(self.order())
+        ts=server.now()
+        with patch.object(billing,'now',return_value=ts):
+            self.hook(event,401,stamp=ts+301)
+        with patch.object(billing,'now',return_value=ts+1):
+            self.assertEqual(self.hook(event,stamp=ts+301)['state'],'paid')
+
     def test_signature_binding(self):
         e=lab_provider.event(self.order())
-        self.hook(e,401,key=secrets.token_bytes(32));self.hook(e,401,stamp=server.now()-301)
-        self.hook(e,401,stamp=server.now()+301)
+        self.hook(e,401,key=secrets.token_bytes(32));self.hook(e,401,stamp=server.now()-600)
+        self.hook(e,401,stamp=server.now()+600)
         raw,sig=lab_provider.signed(self.key,e)
+        self.call('/api/hooks/stripe-test',raw,status=401)
         self.call('/api/hooks/stripe-test',raw+b' ',status=401,headers={'Stripe-Signature':sig})
         for k,v in [('amount_total',1),('currency','eur'),('id','cs_test_other'),('metadata',{}),('client_reference_id','missing'),('payment_status','unpaid')]:
             bad=copy.deepcopy(e);bad['data']['object'][k]=v

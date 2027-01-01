@@ -131,7 +131,8 @@ class Setup:
             result=subprocess.run(['systemctl','show','-p','LoadState','--value',name],text=True,stdout=subprocess.PIPE,timeout=15).stdout.strip()
             h.require(result=='not-found','Existing unit '+name)
         check_port()
-        login=input('Логин администратора: ')
+        print('Создайте владельца панели. Пароль от 12 до 256 символов вводится скрыто дважды.')
+        login=input('Логин владельца · 3–64 знака A–Z a–z 0–9 _ . - [owner] ').strip() or 'owner'
         h.require(re.fullmatch('[a-zA-Z0-9_.-]{3,64}',login),'Invalid login')
         self.begin()
         try:

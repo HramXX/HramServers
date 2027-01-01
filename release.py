@@ -4,7 +4,7 @@ import io,sys,zipfile,subprocess,hashlib,json
 from hramctl import version,REPO
 FILES=['billing.py','access.py','VERSION','server.py','migrate.py','manage.py','checkout.py','bot.py','profile_node.py','node_agent.py','LICENSE','THIRD_PARTY.txt']+['public/'+x for x in ('cabinet.css','cabinet.js','cabinet.html','app.js','index.html','portal.html','portal.js','style.css','icon.svg','qrcode.js')]
 UNITS=['hramservers.service','hramservers-recover.service','hramservers-update.service','hramservers-update.timer']
-SOURCE=FILES+['BILLING.md','lab_provider.py','lab_chat.py','tests/test_billing.py','ACCESS.md','tests/test_access.py','node_setup.py','NODE.md','linux/hramnode.service','tests/test_node.py','hramctl.py','launch.py','install.sh','uninstall.sh','lifecycle.py','release.py','import_db.py','README.md','QA.md','CHANGELOG.md','RELEASE.md','.gitignore','.gitattributes','.github/workflows/ci.yml']+['linux/'+f for f in ['hramctl',*UNITS]]+['tests/'+f for f in ('browser.cjs','e2e.py','test_integration.py','test_updates.py','test_lifecycle.py','xray_loopback.py')]
+SOURCE=FILES+['bootstrap.py','EXPERT.md','tests/test_bootstrap.py','tests/fixture_release.py','BILLING.md','lab_provider.py','lab_chat.py','tests/test_billing.py','ACCESS.md','tests/test_access.py','node_setup.py','NODE.md','linux/hramnode.service','tests/test_node.py','hramctl.py','launch.py','install.sh','uninstall.sh','lifecycle.py','release.py','import_db.py','README.md','QA.md','CHANGELOG.md','RELEASE.md','.gitignore','.gitattributes','.github/workflows/ci.yml']+['linux/'+f for f in ['hramctl',*UNITS]]+['tests/'+f for f in ('browser.cjs','e2e.py','test_integration.py','test_updates.py','test_lifecycle.py','xray_loopback.py')]
 def source_zip(root):
     data=io.BytesIO()
     if hashlib.sha256((root/'LICENSE').read_bytes()).hexdigest()!='8486a10c4393cee1c25392769ddd3b2d6c242d6ec7928e1414efff7dfb2f07ef':raise ValueError('Invalid LICENSE')
@@ -15,6 +15,18 @@ def source_zip(root):
             if path.resolve()!=root.resolve()/name or not path.is_file():raise ValueError(name)
             z.write(path,name)
     return data.getvalue()
+
+def render(root,v,pem,url):
+    script='''#!/bin/bash
+set -eu
+export PATH=/usr/sbin:/usr/bin:/sbin:/bin
+unset PYTHONPATH PYTHONHOME
+cd /
+command -v python3 >/dev/null || { echo 'Нужен python3 3.11+' >&2; exit 1; }
+python3 -IB -X utf8 - "$@" <<'HRAM_BOOTSTRAP'
+'''
+    code=(root/'bootstrap.py').read_text(encoding='utf8')
+    return (script+code+'\nentry('+repr(v)+','+repr(pem)+','+repr(url)+')\nHRAM_BOOTSTRAP\n').encode()
 
 def build(root,out,key):
     v=(root/'VERSION').read_text().strip()
@@ -31,6 +43,9 @@ def build(root,out,key):
     m=out/'manifest.json'
     m.write_bytes(json.dumps(dict(format=1,repo=REPO,version=v,file=package.name,size=len(data),sha256=hashlib.sha256(data).hexdigest()),sort_keys=True).encode())
     subprocess.run(['openssl','pkeyutl','-sign','-rawin','-inkey',str(key),'-in',str(m),'-out',str(out/'manifest.sig')],check=True)
+    pem=subprocess.check_output(['openssl','pkey','-in',str(key),'-pubout'])
+    url='https://github.com/'+REPO+'/releases/download/v'+v+'/'
+    (out/'install.sh').write_bytes(render(root,v,pem,url))
 if __name__=='__main__':
     root=Path(__file__).resolve().parent
     key=Path(sys.argv[1]).resolve()
