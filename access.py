@@ -247,15 +247,15 @@ def openapi(p,version):
     device=obj(id=ident,name=text,issued=number,subscription=text,portal=text)
     slots=dict(number,minimum=1,maximum=32)
     keypath='customers/{id}/devices'
-    route(keypath,'Индивидуальные ключи и секретные пути','customers.secret',obj(limit=number,devices=many(device),origin=text,compatible=boolean))
+    route(keypath,'Индивидуальные ключи и секретные пути','customers.secret',obj(limit=number,devices=many(device),origin=text,compatible=boolean,self_service=boolean))
     variants=[]
-    for verb,params in [('enable',dict(limit=slots,confirm=dict(boolean,const=True))),('disable',dict(confirm=dict(boolean,const=True))),('limit',dict(limit=slots)),('issue',dict(name=dict(text,maxLength=64,minLength=1))),('revoke',dict(id=ident)),('rotate',dict(id=ident))]:
+    for verb,params in [('enable',dict(limit=slots,confirm=dict(boolean,const=True))),('disable',dict(confirm=dict(boolean,const=True))),('self_service',dict(allowed=boolean)),('limit',dict(limit=slots)),('issue',dict(name=dict(text,maxLength=64,minLength=1))),('revoke',dict(id=ident)),('rotate',dict(id=ident))]:
         variants.append(dict(obj(op=dict(text,const=verb),**params),required=['op',*params],additionalProperties=False))
     route(keypath,'Управление ключами устройств','customers.write customers.secret',
           dict(oneOf=[dict(device,required=['id']),dict(obj(ok=boolean),required=['ok'])]),dict(oneOf=variants))
     for operation in paths.get('/api/'+keypath,{}).values():
         operation['responses']['404']=response('Клиент не найден',obj(error=text))
-        operation['description']='Лимит активных ключей, без физической привязки. Смена режима отзывает все прежние ссылки и кабинет, отменяет открытый счёт. Пути относительно origin панели.'
+        operation['description']='Лимит активных ключей, без физической привязки. self_service разрешает управление своими ключами в кабинете, по умолчанию выключено. Смена режима отзывает все прежние ссылки и кабинет, отменяет открытый счёт. Пути относительно origin панели.'
     route('customers/{id}/subscription','Секретные ссылки','customers.secret',obj(url=text,portal=text))
     customer=dict(name=text,expires=dict(number,minimum=0,maximum=4102444800),enabled=boolean,email=text,team=text,quota=dict(number,minimum=0,maximum=10**15),note=text)
     if 'plans.read' in p.scopes:customer['plan']=dict(text,description='Требуется plans.read. Пустая строка снимает тариф.')

@@ -41,6 +41,103 @@ class Billing(unittest.TestCase):
     def control(self,**kw):return self.call('/api/billing',kw,self.a)
     def promo(self,**changes):
         return self.control(**dict(dict(op='promo-create',kind='percent',value=15,days=7,total=1,personal=1,plan=''),**changes))
+    def test_device_self_service(self):
+        cid,other=self.users
+        path='/api/customers/'+cid+'/devices'
+        url='/api/cabinet/devices'
+        self.s.change('nodes',None,dict(name='One',host='local.example.invalid',port=443,enabled=True,region='qa'))
+        self.call(path,dict(op='enable',limit=1,confirm=True),self.a)
+        code=self.control(op='issue',customer=cid)['code']
+        self.call('/api/cabinet/login',dict(code=code),self.b)
+        def info():return self.call('/api/cabinet',client=self.b)
+        def change(body,status=200):return self.call(url,body,self.b,status)
+        issue=dict(op='issue',name='Phone')
+        grant=dict(op='self_service',allowed=True)
+        self.assertFalse(info()['self_service'])
+        self.call(url,issue,status=401)
+        change(issue,403)
+        self.call(path,grant,self.a)
+        self.call(url,issue,self.b,403,{'X-Hram-Request':'0'})
+        self.call(url,issue,self.other,403)
+        self.call(url,issue,self.b,403,{'Origin':'https://different.invalid'})
+        self.call(url,issue,self.b,403,{'Authorization':'Bearer invalid'})
+        change(issue,403)
+        self.hook(lab_provider.event(self.order()))
+        for body in [grant,dict(op='limit',limit=32),dict(op='disable',confirm=True),dict(issue,customer=other),dict(issue,credit=1)]:
+            change(body,400)
+        gate=threading.Barrier(2)
+        def race(admin):
+            request=urllib.request.Request(self.base+(path if admin else url),data=json.dumps(issue).encode(),
+                headers={'X-Hram-Request':'1','Content-Type':'application/json'})
+            gate.wait(timeout=10)
+            try:
+                with (self.a if admin else self.b).open(request,timeout=15) as response:return response.status
+            except urllib.error.HTTPError as error:
+                error.close();return error.code
+        with concurrent.futures.ThreadPoolExecutor(2) as pool:self.assertEqual(sorted(pool.map(race,[True,False])),[200,409])
+        key,=info()['devices']
+        self.assertEqual(info()['limit'],1)
+        with self.s.db() as c:
+            c.execute('BEGIN IMMEDIATE')
+            self.s.devices(c,other,dict(op='enable',limit=1,confirm=True))
+            foreign=self.s.devices(c,other,issue)
+        change(dict(op='rename',id=foreign['id'],name='Wrong'),409)
+        for op in ('revoke','rotate'):change(dict(op=op,id=foreign['id'],confirm=True),409)
+        change(dict(op='rename',id=key['id'],name='Desk'))
+        self.assertEqual(info()['devices'][0]['subscription'],key['subscription'])
+        rotate=dict(op='rotate',id=key['id'])
+        change(rotate,400)
+        change(dict(rotate,confirm=True))
+        self.assertNotIn(key['subscription'],str(info()))
+        with self.assertRaises(urllib.error.HTTPError) as gone:self.b.open(self.base+key['subscription'])
+        self.assertEqual(gone.exception.code,404)
+        gone.exception.close()
+        self.call(path,dict(grant,allowed=False),self.a)
+        change(dict(rotate,confirm=True),403)
+        self.call(path,grant,self.a)
+        with self.s.db() as c:c.execute('UPDATE customers SET quota=1,enabled=0 WHERE id=?',(cid,))
+        change(dict(rotate,confirm=True),403)
+        change(dict(op='revoke',id=key['id'],confirm=True))
+        self.assertEqual(info()['devices'],[])
+        self.assertNotIn(key['subscription'],str(info()))
+        with self.s.db() as c:
+            audit=list(c.execute("SELECT action,description FROM audit WHERE actor=? AND action LIKE 'Устройства%' ",('customer/'+cid,)))
+            self.assertTrue(any('revoke' in row[0] for row in audit))
+            self.assertNotIn(key['subscription'][3:],str(list(map(tuple,audit))))
+            self.assertEqual(c.execute('SELECT name FROM devices WHERE id=?',(foreign['id'],)).fetchone()[0],'Phone')
+        self.control(op='revoke',customer=cid)
+        change(issue,401)
+        self.call(path,dict(op='disable',confirm=True),self.a)
+        self.call(path,dict(op='enable',limit=2,confirm=True),self.a)
+        self.assertFalse(self.call(path,client=self.a)['self_service'])
+
+    def test_device_quota_and_session(self):
+        cid=self.users[0]
+        path='/api/customers/'+cid+'/devices'
+        url='/api/cabinet/devices'
+        n=self.s.change('nodes',None,dict(name='N',host='test.example.invalid',port=443,enabled=True,region='qa'))
+        self.call(path,dict(op='enable',limit=2,confirm=True),self.a)
+        self.call(path,dict(op='self_service',allowed=True),self.a)
+        code=self.control(op='issue',customer=cid)['code']
+        self.call('/api/cabinet/login',dict(code=code),self.b)
+        self.hook(lab_provider.event(self.order()))
+        issue=dict(op='issue',name='Phone')
+        self.call(url,issue,self.b)
+        key=self.call('/api/cabinet',client=self.b)['devices'][0]
+        with self.s.db() as c:c.execute('UPDATE customers SET quota=10 WHERE id=?',(cid,))
+        self.s.node_sync(n['id'],n['token'],dict(traffic=[dict(customer=key['id'],run=server.uid(),up=7,down=3)]))
+        self.call(url,issue,self.b,403)
+        self.call(url,dict(op='rotate',id=key['id'],confirm=True),self.b,403)
+        self.call(url,dict(op='revoke',id=key['id'],confirm=1),self.b,400)
+        self.call(url,dict(op='revoke',id=key['id'],confirm=True),self.b)
+        self.assertEqual(self.call('/api/cabinet',client=self.b)['used'],10)
+        self.call('/api/cabinet/logout',{},self.b)
+        self.call(url,issue,self.b,401)
+
+    def test_device_throttle(self):
+        for _ in range(20):self.call('/api/cabinet/devices',dict(op='issue',name='x'),self.b,403)
+        self.call('/api/cabinet/devices',dict(op='issue',name='x'),self.b,429)
+
     def test_device_cabinet(self):
         path='/api/customers/'+self.users[0]+'/devices'
         self.s.change('nodes',None,dict(name='One',host='local.example.invalid',port=443,enabled=True,region='qa'))

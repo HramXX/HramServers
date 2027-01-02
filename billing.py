@@ -334,10 +334,16 @@ def handle(h,path,method,s):
         if method=='POST' and path!='/api/cabinet/logout':limit(h.server,('order',cid),20)
         expire(c)
         opt=options(c,s.lab_key)
-        if method=='GET' and path=='/api/cabinet':
+        managing=method=='POST' and path=='/api/cabinet/devices'
+        if managing or (method=='GET' and path=='/api/cabinet'):
+            stamp=now()
             usage=c.execute('SELECT COALESCE(SUM(up+down),0) FROM traffic WHERE customer=?',(cid,)).fetchone()[0]
-            counters=s.usage(c,cid,usage,now())
-            active=user['enabled'] and user['expires']>now() and (not user['quota'] or counters['used']<user['quota'])
+            counters=s.usage(c,cid,usage,stamp)
+            active=user['enabled'] and user['expires']>stamp and (not user['quota'] or counters['used']<user['quota'])
+        if managing:
+            if not active and b.get('op')!='revoke':raise Forbidden()
+            result=s.devices(c,cid,b,cabinet=True)
+        elif method=='GET' and path=='/api/cabinet':
             plans=s.list(c,'SELECT id,name,price,days,description FROM plans ORDER BY price,name')
             history=s.list(c,'SELECT '+FIELDS+' FROM orders WHERE customer=? ORDER BY created DESC,rowid DESC',(cid,))
             result=dict(name=user['name'],plan=user['plan'],enabled=bool(user['enabled']),active=bool(active),

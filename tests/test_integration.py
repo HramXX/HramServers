@@ -125,11 +125,14 @@ class Integration(unittest.TestCase):
         self.req('/api/customers/'+v+'/devices',dict(op='rotate',id=a['id']),409)
         self.assertNotIn(a['subscription'],str(self.req('/api/state')))
         k=self.req('/api/access',dict(op='issue',label='test',days=1,scopes=['customers.read','customers.write','stats.read']))['token']
-        for body in [None,dict(op='revoke',id=a['id'])]:self.req(path,body,403,headers={'Authorization':'Bearer '+k})
+        for body in [None,dict(op='self_service',allowed=True),dict(op='revoke',id=a['id'])]:self.req(path,body,403,headers={'Authorization':'Bearer '+k})
         ro=self.req('/api/access',dict(op='issue',label='view',days=1,scopes=['customers.read','customers.secret','stats.read']))['token']
         view={'Authorization':'Bearer '+ro}
         self.assertEqual(self.req(path,headers=view)['limit'],2)
         self.req(path,dict(op='revoke',id=a['id']),403,headers=view)
+        self.req(path,dict(op='self_service',allowed=True),403,headers=view)
+        self.req(path,dict(op='self_service',allowed=1),400)
+        self.assertFalse(self.req(path)['self_service'])
         self.req(path,dict(op='limit',limit=1),409)
         self.req(path,dict(op='limit',limit=33),400)
         self.req(path,dict(op='limit',limit=2))

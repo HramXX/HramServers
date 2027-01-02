@@ -9,8 +9,24 @@ const iso=v=>new Date(v*1000).toISOString().slice(0,10),day=86400;
 const meta={dashboard:['grid','Обзор','Операционный центр','Состояние инфраструктуры и подписок'],customers:['users','Клиенты','Подписчики','Доступ, продление и персональные подключения'],nodes:['server','Сеть','Топология сети','Подключение и состояние ваших VPN-узлов'],plans:['plans','Тарифы','Тарифная сетка','Настройте длительность и стоимость доступа'],ledger:['money','Финансы','Журнал платежей','Ручной учёт поступлений, без списания средств'],audit:['audit','Журнал','История операций','Действия администратора в рабочей области'],settings:['settings','Параметры','Настройки панели','Имя, публичный адрес и безопасность']};
 let S=null,page='dashboard',filter='all',query='',dialogSubmit=null,toastTimer,refreshTimer,secretValue='';
 function notify(t){if(dlg.open&&wc.querySelector('#modal-feedback')){wc.querySelector('#modal-feedback').textContent=t;return}toast.textContent=t;toast.classList.add('show');clearTimeout(toastTimer);toastTimer=setTimeout(()=>toast.classList.remove('show'),3500)}
-async function api(url,body){let o={credentials:'same-origin'};if(body!==undefined)o={...o,method:'POST',headers:{'Content-Type':'application/json','X-Hram-Request':'1'},body:JSON.stringify(body)};const r=await fetch(url,o);let j=await r.json();if(!r.ok){if(r.status===401&&S)login();const e=new Error(j.error||'Ошибка запроса');e.status=r.status;throw e}return j}
-async function load(){S=await api('/api/state');render()}
+const stale=Symbol('stale request')
+async function api(url,body){
+ const generation=loginGeneration
+ let o={credentials:'same-origin'};if(body!==undefined)o={...o,method:'POST',headers:{'Content-Type':'application/json','X-Hram-Request':'1'},body:JSON.stringify(body)};
+ let r,j
+ try{r=await fetch(url,o);j=await r.json()}
+ catch(error){throw generation===loginGeneration?error:stale}
+ if(generation!==loginGeneration)throw stale
+ if(!r.ok){
+ if(r.status===401&&S){login();throw stale}
+ const e=new Error(j.error||'Ошибка запроса');e.status=r.status;throw e}return j}
+let loginGeneration=0
+async function load(){
+ const generation=loginGeneration
+ const state=await api('/api/state')
+ if(generation!==loginGeneration)return false
+ S=state;render();return true
+}
 function status(x){const m={limited:['red','Квота исчерпана'],active:['green','Активен'],expired:['red','Истёк'],paused:['orange','Приостановлен'],online:['green','В сети'],offline:['orange','Не подключён'],error:['red','Ошибка']};const [c,t]=m[x]||['','Неизвестно'];return '<span class="badge '+c+'"><i class="dot"></i>'+t+'</span>'}
 function button(label,action,kind='',icon=''){if(S&&!allowedAction(action))return '';return '<button class="btn '+kind+'" data-action="'+action+'">'+(icon?ico(icon):'')+esc(label)+'</button>'}
 function empty(text){return '<div class="empty">'+esc(text)+'</div>'}
@@ -298,7 +314,11 @@ function accessAction(op,id){
 function render(){if(!S)return;if(!sectionAllowed(page))page='dashboard';document.title=meta[page][1]+' · HramServers';let views={access:accessScreen,dashboard:S.me.role==='owner'?dashboard:staffHome,customers,nodes,plans,ledger,audit:()=>head(meta.audit[2],meta.audit[3],button('Обновить','refresh','','refresh'))+block('Последние 200 операций','Действия в базе данных',events(S.audit)),settings};root.innerHTML='<div class="shell"><aside class="rail"><a class="brand" href="/" aria-label="HramServers"><img src="/icon.svg" alt=""><strong>HramServers</strong></a>'+Object.entries(meta).filter(([k])=>sectionAllowed(k)).map(([k,v])=>'<button class="'+(k===page?'active':'')+'" data-action="nav:'+k+'" aria-label="'+v[1]+'" '+(page===k?'aria-current="page"':'')+'>'+ico(v[0])+'<span>'+v[1]+'</span></button>').join('')+'<div class="space"></div><button data-action="logout" aria-label="Выход">'+ico('logout')+'<span>Выход</span></button></aside><div class="workspace"><header class="topbar"><div><div class="brandtext">'+esc(S.settings.company)+'</div><div class="edition">Control Grid / '+esc(S.version)+'</div></div><div class="topright"><span class="sync">Снимок · '+time(S.time)+'</span><strong>'+esc(S.me.login)+'</strong><button type="button" data-mfa="open" aria-label="Безопасность входа" title="Безопасность входа" class="btn icon"><svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><path d="M12 2 4 5v6q0 7 8 11 8-4 8-11V5Z"/><path d="m8 11 3 3 5-5"/></svg></button></div></header><div class="content">'+(page==='dashboard'?alerts():'')+views[page]()+'</div></div></div>'
  root.querySelector('.edition').textContent='Control Grid / '+S.version+' · '+roleLabels[S.me.role]
 }
-function login(){if(dlg.open)dlg.close();page='dashboard';filter='all';query='';S=null;clearInterval(refreshTimer);drafts.clear();for(const key in lists)delete lists[key];root.innerHTML='<section class="login-layout"><div class="login-card"><form id="login-form" class="login-form"><a class="brand" href="/"><img src="/icon.svg" alt="">HramServers</a><div><h2>Вход в панель</h2><p>Управление сетью и подписками</p></div>'+field('Логин','login','','text',true,'username')+field('Пароль','password','','password',true,'current-password')+'<button class="btn primary" type="submit">Войти '+ico('arrow')+'</button><div id="login-error"></div></form></div></section>'}
+function login(){loginGeneration++
+ if(dlg.open)dlg.close()
+ dialogSubmit=null;secretValue='';wc.replaceChildren()
+ clearTimeout(toastTimer);toast.classList.remove('show');toast.textContent=''
+ page='dashboard';filter='all';query='';S=null;clearInterval(refreshTimer);drafts.clear();for(const key in lists)delete lists[key];root.innerHTML='<section class="login-layout"><div class="login-card"><form id="login-form" class="login-form"><a class="brand" href="/"><img src="/icon.svg" alt="">HramServers</a><div><h2>Вход в панель</h2><p>Управление сетью и подписками</p></div>'+field('Логин','login','','text',true,'username')+field('Пароль','password','','password',true,'current-password')+'<button class="btn primary" type="submit">Войти '+ico('arrow')+'</button><div id="login-error"></div></form></div></section>'}
 function field(label,name,value='',type='text',required=true,autocomplete='off'){return '<label class="field">'+esc(label)+'<input name="'+esc(name)+'" type="'+type+'" value="'+esc(value)+'" '+(required?'required ':'')+'autocomplete="'+autocomplete+'"></label>'}
 function textarea(label,name,value=''){return '<label class="field full">'+esc(label)+'<textarea name="'+name+'" maxlength="1000">'+esc(value)+'</textarea></label>'}
 function selectField(label,name,items,selected='',blank=''){return '<label class="field">'+esc(label)+'<select name="'+name+'">'+(blank?'<option value="">'+esc(blank)+'</option>':'')+items.map(x=>'<option value="'+esc(x.id)+'" '+(selected===x.id?'selected':'')+'>'+esc(x.name)+'</option>').join('')+'</select></label>'}
@@ -371,20 +391,20 @@ async function handle(a){const [k,e,id]=a.split(':');if(!allowedAction(a))return
  const form=document.querySelector('#window-form').elements
  const update=()=>{for(const [el,op] of [[form.days,'renew'],[form.team,'team']]){el.disabled=form.op.value!==op;el.closest('label').hidden=el.disabled}}
  form.op.onchange=update;update()
-}else if(k==='nav'){for(const key in lists)delete lists[key];page=e;filter='all';query='';render();window.scrollTo(0,0)}else if(k==='clients'){delete lists.customers;page='customers';filter=e;query='';render();window.scrollTo(0,0)}else if(k==='filter'){filter=e;render()}else if(k==='close')dlg.close();else if(k==='refresh'){await load();notify('Данные обновлены')}else if(k==='logout'){await api('/api/logout',{});login()}else if(k==='create')edit(e);else if(k==='edit')edit(e,id);else if(k==='detail')detail(e,id);else if(k==='copy-secret'){await navigator.clipboard.writeText(secretValue);notify('Скопировано')}else if(k==='subscription'){const v=await api('/api/customers/'+id+'/subscription');showWindow('Персональная подписка','<p class="hint">Ссылка даёт доступ к конфигурации действующей подписки. Храните её в секрете.</p><div class="token">'+esc(v.url)+'</div><div class="actions">'+button('Копировать подписку','copy-secret','primary','copy')+'</div><p class="hint">Страница клиента:</p><div class="token">'+esc(v.portal)+'</div><a class="btn" href="'+esc(v.portal)+'" target="_blank" rel="noopener noreferrer">Открыть страницу клиента</a>');secretValue=v.url;const qr=qrcode(0,'M');qr.addData(v.url);qr.make();const img=new Image();img.alt='QR подписки';img.src=qr.createDataURL(5,20);img.className='qr';dlg.querySelector('.token').after(img)}else if(k==='renew'){const x=get(e,id),p=S.plans.find(t=>t.id===x.plan);showWindow('Продлить доступ',field('Дней продления','days',p?.days||30,'number'),async f=>{await api('/api/'+e+'/'+id+'/renew',{days:Number(f.elements.days.value)});await load();dlg.close();notify('Срок продлён')},'Продлить')}else if(k==='toggle')confirmAction('Изменить доступ','Состояние изменится после следующей синхронизации агента.',e,id,k);else if(k==='rotate')confirmAction('Заменить секретные ключи',e==='customers'&&get(e,id).individual?'Сменятся все ключи устройств. Кабинет и открытый счёт будут отозваны.':e==='nodes'&&S.nodes.some(x=>x.id===id&&['pq','ss2022'].includes(x.wire))?'Сменятся токен узла, ключ сервера и ключи всех клиентов этого узла. Повторите подключение и обновите подписки.':'Старые ключи перестанут действовать. Узлы применят изменения после синхронизации.',e,id,k);else if(k==='delete')confirmAction('Удаление записи','Запись будет удалена. Связанные платежи остаются в журнале.',e,id,k)}
-document.addEventListener('click',async ev=>{const b=ev.target.closest('[data-action]');if(!b)return;ev.preventDefault();try{await handle(b.dataset.action)}catch(e){notify(e.message)}});
+}else if(k==='nav'){for(const key in lists)delete lists[key];page=e;filter='all';query='';render();window.scrollTo(0,0)}else if(k==='clients'){delete lists.customers;page='customers';filter=e;query='';render();window.scrollTo(0,0)}else if(k==='filter'){filter=e;render()}else if(k==='close')dlg.close();else if(k==='refresh'){if(await load())notify('Данные обновлены')}else if(k==='logout'){await api('/api/logout',{});login()}else if(k==='create')edit(e);else if(k==='edit')edit(e,id);else if(k==='detail')detail(e,id);else if(k==='copy-secret'){await navigator.clipboard.writeText(secretValue);notify('Скопировано')}else if(k==='subscription'){const v=await api('/api/customers/'+id+'/subscription');showWindow('Персональная подписка','<p class="hint">Ссылка даёт доступ к конфигурации действующей подписки. Храните её в секрете.</p><div class="token">'+esc(v.url)+'</div><div class="actions">'+button('Копировать подписку','copy-secret','primary','copy')+'</div><p class="hint">Страница клиента:</p><div class="token">'+esc(v.portal)+'</div><a class="btn" href="'+esc(v.portal)+'" target="_blank" rel="noopener noreferrer">Открыть страницу клиента</a>');secretValue=v.url;const qr=qrcode(0,'M');qr.addData(v.url);qr.make();const img=new Image();img.alt='QR подписки';img.src=qr.createDataURL(5,20);img.className='qr';dlg.querySelector('.token').after(img)}else if(k==='renew'){const x=get(e,id),p=S.plans.find(t=>t.id===x.plan);showWindow('Продлить доступ',field('Дней продления','days',p?.days||30,'number'),async f=>{await api('/api/'+e+'/'+id+'/renew',{days:Number(f.elements.days.value)});await load();dlg.close();notify('Срок продлён')},'Продлить')}else if(k==='toggle')confirmAction('Изменить доступ','Состояние изменится после следующей синхронизации агента.',e,id,k);else if(k==='rotate')confirmAction('Заменить секретные ключи',e==='customers'&&get(e,id).individual?'Сменятся все ключи устройств. Кабинет и открытый счёт будут отозваны.':e==='nodes'&&S.nodes.some(x=>x.id===id&&['pq','ss2022'].includes(x.wire))?'Сменятся токен узла, ключ сервера и ключи всех клиентов этого узла. Повторите подключение и обновите подписки.':'Старые ключи перестанут действовать. Узлы применят изменения после синхронизации.',e,id,k);else if(k==='delete')confirmAction('Удаление записи','Запись будет удалена. Связанные платежи остаются в журнале.',e,id,k)}
+document.addEventListener('click',async ev=>{const b=ev.target.closest('[data-action]');if(!b)return;ev.preventDefault();try{await handle(b.dataset.action)}catch(e){if(e===stale)return;notify(e.message)}});
 document.addEventListener('input',ev=>{if(ev.target.id==='search'){query=ev.target.value;document.querySelector('#rows').innerHTML=customerRows()}});
-document.addEventListener('submit',async ev=>{ev.preventDefault();const f=ev.target,submit=f.querySelector('button[type=submit]');if(submit)submit.disabled=true;let errorId='window-error';try{if(f.id==='login-form'){errorId='login-error';await signIn(f)}else if(f.id==='settings-form'){errorId='settings-error';await api('/api/settings',Object.fromEntries(new FormData(f)));await load();notify('Сохранено')}else if(f.id==='window-form'&&dialogSubmit)await dialogSubmit(f)}catch(e){const target=document.getElementById(errorId);if(target){target.innerHTML='<div class="error" role="alert">'+esc(e.message)+'</div>';target.scrollIntoView({block:'nearest'})}else notify(e.message)}finally{if(submit)submit.disabled=false}});
+document.addEventListener('submit',async ev=>{ev.preventDefault();const f=ev.target,submit=f.querySelector('button[type=submit]');if(submit)submit.disabled=true;let errorId='window-error';try{if(f.id==='login-form'){errorId='login-error';await signIn(f)}else if(f.id==='settings-form'){errorId='settings-error';await api('/api/settings',Object.fromEntries(new FormData(f)));await load();notify('Сохранено')}else if(f.id==='window-form'&&dialogSubmit)await dialogSubmit(f)}catch(e){if(e===stale)return;const target=document.getElementById(errorId);if(target){target.innerHTML='<div class="error" role="alert">'+esc(e.message)+'</div>';target.scrollIntoView({block:'nearest'})}else notify(e.message)}finally{if(submit)submit.disabled=false}});
 dlg.addEventListener('close',()=>{secretValue='';dialogSubmit=null;wc.replaceChildren()});
 let lastActivity=0
 function userActivity(){
  if(!S||Date.now()-lastActivity<60000)return
  lastActivity=Date.now()
- api('/api/activity',{}).catch(e=>{if(e.status!==401)notify('Не удалось подтвердить активность')})
+ api('/api/activity',{}).catch(e=>{if(e===stale)return;if(e.status!==401)notify('Не удалось подтвердить активность')})
 }
 for(const event of ['pointerdown','keydown'])document.addEventListener(event,userActivity)
-function startRefresh(){clearInterval(refreshTimer);refreshTimer=setInterval(async()=>{if(document.querySelector('.pick:checked')||dlg.open||document.activeElement?.tagName==='INPUT'||document.activeElement?.tagName==='TEXTAREA'||page==='settings'){try{await api('/api/session')}catch{}return}try{await load()}catch(e){if(e.status===401)login();else notify('Связь с панелью потеряна')}},30000)}
-root.innerHTML='<div class="empty" role="status">Загрузка панели…</div>';load().then(startRefresh).catch(e=>{login();if(e.status!==401)notify('Панель недоступна')});
+function startRefresh(){clearInterval(refreshTimer);refreshTimer=setInterval(async()=>{if(document.querySelector('.pick:checked')||dlg.open||document.activeElement?.tagName==='INPUT'||document.activeElement?.tagName==='TEXTAREA'||page==='settings'){try{await api('/api/session')}catch{}return}try{await load()}catch(e){if(e===stale)return;if(e.status===401)login();else notify('Связь с панелью потеряна')}},30000)}
+root.innerHTML='<div class="empty" role="status">Загрузка панели…</div>';load().then(startRefresh).catch(e=>{if(e===stale)return;login();if(e.status!==401)notify('Панель недоступна')});
 
 
 
@@ -427,7 +447,7 @@ document.addEventListener('click',async event=>{
   }))
   box.innerHTML='<p>'+esc(doc.info.description)+'</p><pre>GET /api/customers HTTP/1.1\nHost: panel.example.invalid\nAuthorization: Bearer &lt;TOKEN&gt;</pre><a class="btn" href="/api/openapi.json" download="openapi.json">Скачать OpenAPI JSON</a><input type="search" aria-label="Поиск маршрута" placeholder="Метод, путь или право">'+rows.join('')
   box.querySelector('input').oninput=e=>box.querySelectorAll('details').forEach(d=>d.hidden=!d.textContent.toLowerCase().includes(e.target.value.trim().toLowerCase()))
- }catch{box.textContent='Не удалось загрузить документацию. Проверьте права и откройте API заново.'}
+ }catch(e){if(e===stale)return;box.textContent='Не удалось загрузить документацию. Проверьте права и откройте API заново.'}
 })
 
 async function signIn(f){
@@ -475,7 +495,7 @@ document.addEventListener('click',async e=>{
   if(op==='open')await securityPanel()
   else if(op==='revoke'){await api('/api/mfa',{op,id:target.dataset.session});await securityPanel()}
   else factorForm(op)
- }catch(error){const el=document.getElementById('window-error');if(el)el.textContent=error.message;else notify(error.message)}
+ }catch(error){if(error===stale)return;const el=document.getElementById('window-error');if(el)el.textContent=error.message;else notify(error.message)}
 })
 
 function historyButton(){
@@ -517,7 +537,7 @@ function trafficDialog(){
     '<p class="hint">'+(first?'Первый образец панели · '+stamp(first)+' UTC':'Сбор ещё не начался')+'<br>Прочерк — нет образцов. Ноль — отчёт без прироста. Прежние итоги не распределяются по часам.</p>'+
     (can('export')?'<a class="btn" download="traffic.json" href="/api/export/history?'+esc(params.toString())+'">Скачать JSON</a>':'')
    if(!rows.length)out.querySelector('.traffic-sum').remove()
-  }catch(e){if(id===request)out.textContent=e.message}
+  }catch(e){if(e===stale)return;if(id===request)out.textContent=e.message}
  }
  filters.onchange=refresh
  refresh()
@@ -599,6 +619,7 @@ async function devicePanel(cid){
   body+='<p>Сейчас используется общий ключ.</p>'+act('enable','Включить отдельные ключи')
  }else{
   body+='<p>Занято '+state.devices.length+' из '+limit+' · Общая квота клиента</p>'
+  body+='<p>Управление в кабинете · '+(state.self_service?'разрешено':'запрещено')+'</p>'+act(state.self_service?'restrict':'permit',state.self_service?'Запретить управление':'Разрешить управление')
   if(!state.compatible)body+='<p class="error">Нет подходящих включённых узлов в группе клиента.</p>'
   body+='<div class="actions">'+(state.devices.length<limit?act('issue','Выдать ключ'):'')+act('limit','Изменить лимит')+act('disable','Вернуть общий доступ')+'</div>'
   body+='<p class="hint">Узлы применят изменения при синхронизации. Состояние узлов смотрите в разделе «Сеть».</p>'
@@ -615,8 +636,9 @@ async function devicePanel(cid){
 document.addEventListener('click',async e=>{
  const copy=e.target.closest('[data-copy-device]')
  if(copy){
+  const generation=loginGeneration
   try{await navigator.clipboard.writeText(copy.dataset.copyDevice);copy.textContent='Скопировано'}
-  catch{showSecret('Ссылка подписки',copy.dataset.copyDevice)}
+  catch{if(generation===loginGeneration&&copy.isConnected)showSecret('Ссылка подписки',copy.dataset.copyDevice)}
   return
  }
  const el=e.target.closest('[data-device]')
@@ -626,12 +648,15 @@ document.addEventListener('click',async e=>{
   if(op==='open')return await devicePanel(cid)
   const switching=['enable','disable'].includes(op)
   let form=switching?'<p>Все прежние ссылки и ключи клиента перестанут действовать. Кабинет будет отключён, ожидающий счёт аннулирован. Выдайте новый код кабинета. Изменения на узлах вступят в силу после синхронизации.</p><label><input type="checkbox" name="confirm" required> Подтверждаю смену доступа</label>':''
+  if(op==='permit')form='<p>Владелец кода кабинета сможет выдавать, переименовывать, заменять и отзывать ключи этого клиента в пределах лимита. Разрешение действует и для уже открытого кабинета.</p>'
+  if(op==='restrict')form='<p>Кабинет останется доступен для просмотра. Выданные ключи сохранятся. Для завершения сеанса отзовите код кабинета.</p>'
   if(op==='enable')form+='<p>Прежний общий ключ перестанет работать на всех узлах после синхронизации. После включения выдайте первый ключ.</p>'
   if(op==='limit'||op==='enable')form+='<label class="field">Лимит ключей<input type="number" name="limit" min="1" max="32" required value="'+(Number(wc.dataset.limit)||2)+'"></label>'
   if(op==='issue')form+=field('Название устройства','name')
   if(key)form+='<p>Прежняя ссылка и ключ '+esc(key.slice(0,8))+' перестанут работать. Другие ключи сохранятся.</p>'
   showWindow(el.textContent,'<div class="stack">'+form+'</div>',async f=>{
    const b={op}
+   if(op==='permit'||op==='restrict'){b.op='self_service';b.allowed=op==='permit'}
    if(switching)b.confirm=f.elements.confirm.checked
    if(key)b.id=key
    if(f.elements.limit)b.limit=Number(f.elements.limit.value)
@@ -640,5 +665,5 @@ document.addEventListener('click',async e=>{
    await load()
    await devicePanel(cid)
   },'Подтвердить')
- }catch(error){notify(error.message)}
+ }catch(error){if(error===stale)return;notify(error.message)}
 })

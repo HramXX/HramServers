@@ -32,6 +32,7 @@ CREATE TABLE IF NOT EXISTS ledger(id TEXT PRIMARY KEY,customer TEXT REFERENCES c
 CREATE TABLE IF NOT EXISTS audit(id INTEGER PRIMARY KEY AUTOINCREMENT, action TEXT NOT NULL, description TEXT NOT NULL, created INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS settings(key TEXT PRIMARY KEY,value TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS device_modes(customer TEXT PRIMARY KEY REFERENCES customers(id) ON DELETE CASCADE,slots INTEGER NOT NULL CHECK(slots BETWEEN 1 AND 32));
+CREATE TABLE IF NOT EXISTS device_grants(customer TEXT PRIMARY KEY REFERENCES device_modes(customer) ON DELETE CASCADE);
 CREATE TABLE IF NOT EXISTS devices(id TEXT PRIMARY KEY,customer TEXT NOT NULL REFERENCES customers(id) ON DELETE CASCADE,name TEXT,credential TEXT UNIQUE,secret TEXT UNIQUE,issued INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS device_protocols(device TEXT PRIMARY KEY REFERENCES devices(id) ON DELETE CASCADE,
  trojan TEXT UNIQUE NOT NULL,vmess TEXT UNIQUE NOT NULL,pq TEXT UNIQUE NOT NULL,ss2022 TEXT UNIQUE NOT NULL);
@@ -222,13 +223,22 @@ class Store:
             if links:x.update(subscription='/s/'+d['secret'],portal='/portal/'+d['secret'])
             values.append(x)
         ready=c.execute("SELECT 1 FROM nodes n JOIN customers a ON a.id=? WHERE n.enabled=1 AND (n.scope='' OR n.scope=a.team) AND n.wire IN (?,?,?,?,?,?,?,?,?,?,?) AND (n.wire!='pq' OR EXISTS(SELECT 1 FROM pq_nodes WHERE node=n.id AND client IS NOT NULL)) LIMIT 1",(cid,*DEVICE_WIRES)).fetchone()
-        return dict(limit=row[0],devices=values,compatible=bool(ready))
+        granted=c.execute('SELECT 1 FROM device_grants WHERE customer=?',(cid,)).fetchone()
+        return dict(limit=row[0],devices=values,compatible=bool(ready),self_service=bool(granted))
 
-    def devices(self,c,cid,b):
+    def devices(self,c,cid,b,*,cabinet=False):
         if not c.execute('SELECT 1 FROM customers WHERE id=?',(cid,)).fetchone():raise billing.Fault(404,'Клиент не найден')
         state=self.device_list(c,cid)
         if b is None:return state
         op=b.get('op');slots=state['limit'];ident=None
+        if cabinet:
+            if not state.get('self_service'):raise billing.Forbidden()
+            if op in ('rotate','revoke'):
+                if b.get('confirm') is not True:raise ValueError('Подтвердите действие')
+                b={k:v for k,v in b.items() if k!='confirm'}
+            elif op not in ('issue','rename'):raise ValueError('Недоступное действие')
+            if op in ('issue','rotate') and not state['compatible']:
+                raise billing.Fault(409,'Нет подходящих узлов')
         if op in ('enable','disable'):
             if set(b)!=({'op','confirm','limit'} if op=='enable' else {'op','confirm'}) or b['confirm'] is not True:
                 raise ValueError('Подтвердите смену доступа')
@@ -242,6 +252,14 @@ class Store:
             c.execute('UPDATE customers SET credential=?,secret=? WHERE id=?',(uid(),token(),cid))
             self.keys(c,cid)
         elif not slots:raise billing.Fault(409,'Включите отдельные ключи')
+        elif op=='self_service' and set(b)=={'op','allowed'} and type(b['allowed']) is bool:
+            if b['allowed']:c.execute('INSERT OR IGNORE INTO device_grants VALUES(?)',(cid,))
+            else:c.execute('DELETE FROM device_grants WHERE customer=?',(cid,))
+            op+=' on' if b['allowed'] else ' off'
+        elif cabinet and op=='rename' and set(b)=={'op','id','name'} and isinstance(b['id'],str):
+            ident=b['id']
+            if not c.execute('UPDATE devices SET name=? WHERE customer=? AND id=? AND secret IS NOT NULL',
+                             (clean(b['name'],64),cid,ident)).rowcount:raise billing.Fault(409,'Ключ недоступен')
         elif op=='limit' and set(b)=={'op','limit'}:
             size=integer(b['limit'],1,32)
             if size<len(state['devices']):raise billing.Fault(409,'Сначала отзовите лишние ключи')
@@ -258,7 +276,8 @@ class Store:
             else:c.execute('UPDATE devices SET secret=NULL,credential=NULL,name=NULL WHERE id=?',(ident,))
         else:raise ValueError('Проверьте действие')
         if op in ('rotate','issue'):issue_protocols(c,ident)
-        self.audit(c,'Устройства · '+op,cid+' '+(ident or ''))
+        self.audit(c,'Устройства · '+op,cid+' '+(ident or ''),'customer/'+cid if cabinet else None)
+        if cabinet:return dict(ok=True)
         if op in ('issue','rotate'):return next(x for x in self.device_list(c,cid)['devices'] if x['id']==ident)
         return dict(ok=True)
 

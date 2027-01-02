@@ -153,6 +153,45 @@ await customerTab.setViewportSize({width:1440,height:1000});await capture(custom
 await customerTab.close();await page.locator('dialog .window-footer [data-action=close]').click();
 {
  const btn=(name)=>page.getByRole('button',{name,exact:true})
+ async function delayed(p,pattern,trigger,exit,reenter,unauthorized=false){
+  let ready,resume
+  const stopped=new Promise(resolve=>ready=resolve),hold=new Promise(resolve=>resume=resolve)
+  await p.route(pattern,async route=>{
+   const response=await route.fetch()
+   assert.equal(response.status(),200)
+   if(pattern.endsWith('/devices'))assert((await response.json()).devices.some(d=>d.subscription))
+   if(pattern.endsWith('/cabinet'))assert((await response.json()).devices.some(d=>d.subscription))
+   ready(response.url())
+   await hold
+   await route.fulfill(unauthorized?{status:401,json:{error:'late401'}}:{response})
+  },{times:1})
+  await trigger()
+  const target=await stopped
+  await exit()
+  if(reenter)await reenter()
+  const done=p.waitForEvent('requestfinished',r=>r.url()===target)
+  resume();await done
+  await p.evaluate(()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(()=>resolve(true)))))
+  assert.equal(await p.locator('dialog[open],#toast.show,[role=alert]:not(:empty)').count(),0)
+ }
+ async function adminRace(endpoint,button,again,unauthorized=false){
+  const p=await browser.newPage()
+  p.on('pageerror',e=>errors.push(e.message));p.setDefaultTimeout(7000)
+  const click=name=>p.getByRole('button',{name,exact:true}).click()
+  async function signIn(){
+   await p.locator('[name=login]').fill('qa');await p.locator('[name=password]').fill(process.env.GRID_PASSWORD)
+   await click('Войти');await p.getByRole('heading',{name:'Операционный центр'}).waitFor()
+  }
+  await p.goto(base);await signIn();await click('Клиенты')
+  const action=await page.locator('[data-action^="detail:customers:"]:visible').first().getAttribute('data-action')
+  await p.locator('[data-action="'+action+'"]').click()
+  await delayed(p,'**/api/customers/*/'+endpoint,()=>click(button),async()=>{
+   await p.keyboard.press('Escape');await click('Выход');await p.locator('#login-form').waitFor()
+  },again?signIn:null,unauthorized)
+  assert.equal(await p.locator('#login-form').count(),again?0:1)
+  await p.close()
+ }
+ await adminRace('subscription','Ссылка подписки',false)
  const ok=()=>btn('Подтвердить').click({timeout:5000})
  await btn('Открыть').click();await btn('Устройства').click()
  await btn('Включить отдельные ключи').click()
@@ -167,6 +206,10 @@ await customerTab.close();await page.locator('dialog .window-footer [data-action
   await ok()
   await page.locator('dialog').getByText(device,{exact:true}).waitFor({timeout:4500})
  }
+ await btn('Разрешить управление').click();await ok()
+ await btn('Запретить управление').waitFor({timeout:4500})
+ await adminRace('devices','Устройства',true)
+ await adminRace('devices','Устройства',true,true)
  await shot('devices')
  await page.setViewportSize({width:390,height:844});await shot('mobile-devices')
  await page.setViewportSize({width:1440,height:1000})
@@ -179,7 +222,51 @@ await customerTab.close();await page.locator('dialog .window-footer [data-action
  await tab.goto(base+'/cabinet')
  await tab.locator('[name=code]').fill(code);await tab.getByRole('button',{name:'Войти'}).click()
  await tab.getByText('Phone',{exact:true}).waitFor()
+ await delayed(tab,'**/api/cabinet',()=>tab.locator('[data-op=refresh]').click(),async()=>{
+  await tab.locator('[data-op=logout]').click();await tab.locator('[name=code]').waitFor()
+ },null)
+ assert.equal(await tab.locator('[name=code]').count(),1)
+ await tab.locator('[name=code]').fill(code);await tab.getByRole('button',{name:'Войти'}).click()
+ await tab.getByText('Phone',{exact:true}).waitFor()
+ await delayed(tab,'**/api/cabinet',()=>tab.locator('[data-op=refresh]').click(),async()=>{
+  await tab.locator('[data-op=logout]').click();await tab.locator('[name=code]').waitFor()
+ },async()=>{
+  await tab.locator('[name=code]').fill(code);await tab.getByRole('button',{name:'Войти'}).click()
+  await tab.getByText('Phone',{exact:true}).waitFor()
+ },true)
+ assert(await tab.getByText('Phone',{exact:true}).isVisible())
  await capture(tab,'mobile-device-account')
+ const deviceCard=name=>tab.locator('article').filter({has:tab.getByText(name,{exact:true})})
+ const actDevice=async(name,action)=>{
+  await deviceCard(name).getByRole('button',{name:action,exact:true}).click()
+  await tab.locator('dialog').waitFor()
+ }
+ const submitDevice=async()=>tab.locator('dialog [type=submit]').click()
+ const oldDevice=await deviceCard('Phone').locator('a').getAttribute('href')
+ await actDevice('Phone','Переименовать')
+ await tab.locator('dialog input').fill('Tablet');await submitDevice()
+ await deviceCard('Tablet').waitFor()
+ await actDevice('Tablet','Заменить')
+ await capture(tab,'mobile-replace')
+ await tab.getByText('Отмена',{exact:true}).click()
+ assert.equal(await deviceCard('Tablet').locator('a').getAttribute('href'),oldDevice)
+ await actDevice('Tablet','Заменить');await submitDevice()
+ await tab.getByText(/Ключ заменён/).waitFor()
+ assert.equal((await ctx.request.get(base+oldDevice.replace('/portal/','/s/'))).status(),404)
+ await actDevice('Tablet','Отозвать');await submitDevice()
+ await tab.getByText('Добавить устройство',{exact:true}).click()
+ await tab.locator('dialog input').fill('Phone');await submitDevice()
+ await deviceCard('Phone').waitFor()
+ await tab.setViewportSize({width:1440,height:1000})
+ await capture(tab,'desktop-self-service')
+ await btn('Открыть').click();await btn('Устройства').click()
+ await btn('Запретить управление').click();await ok()
+ await btn('Разрешить управление').waitFor({timeout:4500})
+ await page.keyboard.press('Escape')
+ await tab.getByRole('button',{name:'Обновить',exact:true}).click()
+ await tab.getByText(/За изменениями обратитесь/).waitFor()
+ assert.equal(await tab.locator('[data-op=manage]').count(),0)
+ await tab.setViewportSize({width:390,height:844})
  await tab.getByText('QR и экспорт').first().click()
  await tab.locator('img[alt="QR подписки"]').waitFor()
  await capture(tab,'mobile-device-qr')
@@ -443,7 +530,30 @@ await page.getByRole('button',{name:'Обзор',exact:true}).click();await page
  await btn('Войти').click()
  await btn('Безопасность входа').click()
  await page.getByText('Осталось резервных кодов · 9').waitFor()
- await page.keyboard.press('Escape');await logout()
+ await page.keyboard.press('Escape')
+ async function delayedLogout(page){
+ let resume,ready
+ const stopped=new Promise(resolve=>ready=resolve)
+ const hold=new Promise(resolve=>resume=resolve)
+ await page.route('**/api/state',async route=>{
+  const response=await route.fetch()
+  ready()
+  await hold
+  await route.fulfill({response})
+ })
+ await page.getByRole('button',{name:'Обновить',exact:true}).click()
+ await stopped
+ await page.getByRole('button',{name:'Выход',exact:true}).click()
+ const heading=page.getByRole('heading',{name:'Вход в панель'})
+ await heading.waitFor()
+ const done=page.waitForEvent('requestfinished',r=>r.url().endsWith('/api/state'))
+ resume()
+ await done
+ await page.evaluate(()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(()=>resolve(true)))))
+ assert(await heading.isVisible(),'stale state after logout')
+ await page.unroute('**/api/state')
+}
+ await delayedLogout(page)
  console.log('PASS mobile TOTP setup + recovery login')
 }
 assert.deepEqual(errors,[]);await browser.close();console.log('PASS: login error and success; 8 pages, staff, access, API rotation and revocation; customer create, search, renew, suspend, revoke, delete; node create/token/disable/delete; mobile width and dialog; logout; zero page errors.');})().catch(e=>{console.error(e);process.exit(1)});
