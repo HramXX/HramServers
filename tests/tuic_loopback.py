@@ -20,7 +20,7 @@ def datagram(port,target,length,allow=True):
         except socket.timeout:assert not allow,'UDP missing'
         else:assert allow and answer[10:]==msg+b'REPLY'
 
-def main():
+def main(devices=None):
     wire='anytls' if '--anytls' in sys.argv else 'tuic'
     if wire=='anytls':sys.argv.remove('--anytls')
     binary,openssl,sing,meta=[str(Path(p).resolve(strict=True)) for p in sys.argv[1:]]
@@ -99,6 +99,8 @@ def main():
                     time.sleep(1)
                     datagram(port,target,length,allow)
                 finally:proc.terminate();proc.wait(timeout=5)
+        if devices:
+            return devices(s,ids,client,runner,probe,link(0),wire,srv.origin,d,cert,key,[binary,sing,meta],origin.server_port)
         a,b=link(0),link(1)
         probe(a,79);probe(b,137)
         with patch.object(client,'report',side_effect=OSError('offline')):

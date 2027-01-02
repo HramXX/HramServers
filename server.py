@@ -35,6 +35,8 @@ CREATE TABLE IF NOT EXISTS device_modes(customer TEXT PRIMARY KEY REFERENCES cus
 CREATE TABLE IF NOT EXISTS devices(id TEXT PRIMARY KEY,customer TEXT NOT NULL REFERENCES customers(id) ON DELETE CASCADE,name TEXT,credential TEXT UNIQUE,secret TEXT UNIQUE,issued INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS device_protocols(device TEXT PRIMARY KEY REFERENCES devices(id) ON DELETE CASCADE,
  trojan TEXT UNIQUE NOT NULL,vmess TEXT UNIQUE NOT NULL,pq TEXT UNIQUE NOT NULL,ss2022 TEXT UNIQUE NOT NULL);
+CREATE TABLE IF NOT EXISTS device_extra(device TEXT PRIMARY KEY REFERENCES device_protocols(device) ON DELETE CASCADE,
+ hy2 TEXT UNIQUE NOT NULL,tuic TEXT UNIQUE NOT NULL,tuic_password TEXT UNIQUE NOT NULL,anytls TEXT UNIQUE NOT NULL);
 CREATE TRIGGER IF NOT EXISTS forget_device_keys AFTER UPDATE OF credential ON devices
  BEGIN DELETE FROM device_protocols WHERE device=OLD.id; END;
 CREATE INDEX IF NOT EXISTS device_customer ON devices(customer);
@@ -62,12 +64,16 @@ def host(v):
     v=clean(v,253).lower()
     if not re.fullmatch(r'[a-z0-9](?:[a-z0-9.-]*[a-z0-9])?',v) or '..' in v or '.' not in v: raise ValueError('Укажите публичное DNS-имя для TLS')
     return v
-DEVICE_WIRES=('tcp','vision','grpc','xhttp','trojan','vmess','pq','ss2022')
+DEVICE_WIRES=('tcp','vision','grpc','xhttp','trojan','vmess','pq','ss2022','hy2','tuic','anytls')
+def issue_extra(c,device):
+    c.execute('INSERT INTO device_extra VALUES(?,?,?,?,?)',(device,uid(),uid(),token(),uid()))
+
 def issue_protocols(c,device):
     c.execute('INSERT INTO device_protocols VALUES(?,?,?,?,?)',(device,uid(),uid(),token(),token()))
+    issue_extra(c,device)
 
 def device_key(row,wire):
-    return row[wire] if wire in ('trojan','vmess','pq','ss2022') else row['credential']
+    return row[wire] if wire in ('trojan','vmess','pq','ss2022','hy2','tuic','anytls') else row['credential']
 
 ELIGIBLE="""SELECT * FROM customers WHERE enabled=1 AND (quota=0 OR
     quota+COALESCE((SELECT baseline FROM cycles WHERE customer=customers.id),0)>
@@ -91,6 +97,8 @@ class Store:
             access.migrate(c)
             for d in c.execute('SELECT id FROM devices WHERE secret IS NOT NULL AND id NOT IN (SELECT device FROM device_protocols)').fetchall():
                 issue_protocols(c,d[0])
+            for d in c.execute('SELECT device FROM device_protocols WHERE device NOT IN (SELECT device FROM device_extra)').fetchall():
+                issue_extra(c,d[0])
             c.execute('CREATE TABLE IF NOT EXISTS anytls_keys(customer TEXT PRIMARY KEY REFERENCES customers(id) ON DELETE CASCADE,credential TEXT UNIQUE NOT NULL)')
             for row in c.execute('SELECT id FROM customers WHERE id NOT IN (SELECT customer FROM anytls_keys)').fetchall():
                 c.execute('INSERT INTO anytls_keys VALUES(?,?)',(row[0],uid()))
@@ -213,7 +221,7 @@ class Store:
             x=dict(id=d['id'],name=d['name'],issued=d['issued'])
             if links:x.update(subscription='/s/'+d['secret'],portal='/portal/'+d['secret'])
             values.append(x)
-        ready=c.execute("SELECT 1 FROM nodes n JOIN customers a ON a.id=? WHERE n.enabled=1 AND (n.scope='' OR n.scope=a.team) AND n.wire IN (?,?,?,?,?,?,?,?) AND (n.wire!='pq' OR EXISTS(SELECT 1 FROM pq_nodes WHERE node=n.id AND client IS NOT NULL)) LIMIT 1",(cid,*DEVICE_WIRES)).fetchone()
+        ready=c.execute("SELECT 1 FROM nodes n JOIN customers a ON a.id=? WHERE n.enabled=1 AND (n.scope='' OR n.scope=a.team) AND n.wire IN (?,?,?,?,?,?,?,?,?,?,?) AND (n.wire!='pq' OR EXISTS(SELECT 1 FROM pq_nodes WHERE node=n.id AND client IS NOT NULL)) LIMIT 1",(cid,*DEVICE_WIRES)).fetchone()
         return dict(limit=row[0],devices=values,compatible=bool(ready))
 
     def devices(self,c,cid,b):
@@ -400,7 +408,7 @@ class Store:
         with self.db() as c:
             if not c.in_transaction:c.execute('BEGIN')
             stamp=now()
-            device=c.execute('SELECT d.*,k.* FROM devices d JOIN device_modes m USING(customer) JOIN device_protocols k ON k.device=d.id WHERE secret=?',(secret,)).fetchone()
+            device=c.execute('SELECT d.*,k.*,z.hy2,z.tuic,z.tuic_password,z.anytls FROM devices d JOIN device_modes m USING(customer) JOIN device_protocols k ON k.device=d.id JOIN device_extra z ON z.device=d.id WHERE secret=?',(secret,)).fetchone()
             if device:a=c.execute(ELIGIBLE+' AND id=?',(stamp,device['customer'])).fetchone()
             else:a=c.execute(ELIGIBLE+' AND secret=? AND id NOT IN (SELECT customer FROM device_modes)',(stamp,secret)).fetchone()
             if not a or not a['enabled'] or a['expires']<=now():return None
@@ -429,15 +437,15 @@ class Store:
                     links.append(formats.share(n,pair,opts))
                     continue
                 if n['wire']=='anytls':
-                    password=c.execute('SELECT credential FROM anytls_keys WHERE customer=?',(a['id'],)).fetchone()[0]
+                    password=credential if device else c.execute('SELECT credential FROM anytls_keys WHERE customer=?',(a['id'],)).fetchone()[0]
                     links.append(formats.share(n,password,opts))
                     continue
                 if n['wire']=='tuic':
-                    account=c.execute('SELECT identity,password FROM tuic_keys WHERE customer=?',(a['id'],)).fetchone()
+                    account=(credential,device['tuic_password']) if device else c.execute('SELECT identity,password FROM tuic_keys WHERE customer=?',(a['id'],)).fetchone()
                     links.append(formats.share(n,account,opts))
                     continue
                 if n['wire']=='hy2':
-                    password=c.execute('SELECT credential FROM hy_keys WHERE customer=?',(a['id'],)).fetchone()[0]
+                    password=credential if device else c.execute('SELECT credential FROM hy_keys WHERE customer=?',(a['id'],)).fetchone()[0]
                     links.append(formats.share(n,password,opts))
                     continue
                 if n['wire'] in ('trojan','vmess'):
@@ -502,18 +510,6 @@ class Store:
         if users and n['wire'] in ('trojan','vmess'):
             credentials={row['customer']:row[n['wire']] for row in c.execute('SELECT * FROM protocol_keys')}
             for u in users:u['id']=credentials[u['customer']]
-        if users:
-            modes={x[0] for x in c.execute('SELECT customer FROM device_modes')}
-            if modes:
-                allowed={u['customer']:u['expires'] for u in users if u['customer'] in modes}
-                users=[u for u in users if u['customer'] not in modes]
-                if allowed and n['wire'] in DEVICE_WIRES:
-                    for d in c.execute('SELECT d.*,k.* FROM devices d JOIN device_protocols k ON k.device=d.id WHERE secret IS NOT NULL ORDER BY d.id'):
-                        if d['customer'] in allowed:
-                            users.append(dict(id=device_key(d,n['wire']),customer=d['id'],expires=allowed[d['customer']]))
-        if users and n['wire']=='pq':
-            pq=c.execute('SELECT salt FROM pq_nodes WHERE node=?',(n['id'],)).fetchone()
-            for u in users:u['id']=pq_id(pq,u['id'])
         if users and n['wire']=='anytls':
             passwords=dict(c.execute('SELECT customer,credential FROM anytls_keys'))
             for u in users:u['id']=passwords[u['customer']]
@@ -525,6 +521,19 @@ class Store:
         if users and n['wire']=='hy2':
             keys=dict(c.execute('SELECT customer,credential FROM hy_keys'))
             for u in users:u['id']=keys[u['customer']]
+        if users:
+            modes={x[0] for x in c.execute('SELECT customer FROM device_modes')}
+            if modes:
+                allowed={u['customer']:u['expires'] for u in users if u['customer'] in modes}
+                users=[u for u in users if u['customer'] not in modes]
+                if allowed and n['wire'] in DEVICE_WIRES:
+                    for d in c.execute('SELECT d.*,k.*,z.hy2,z.tuic,z.tuic_password,z.anytls FROM devices d JOIN device_protocols k ON k.device=d.id JOIN device_extra z ON z.device=d.id WHERE secret IS NOT NULL ORDER BY d.id'):
+                        if d['customer'] in allowed:
+                            users.append(dict(id=device_key(d,n['wire']),customer=d['id'],expires=allowed[d['customer']]))
+                            if n['wire']=='tuic':users[-1]['password']=d['tuic_password']
+        if users and n['wire']=='pq':
+            pq=c.execute('SELECT salt FROM pq_nodes WHERE node=?',(n['id'],)).fetchone()
+            for u in users:u['id']=pq_id(pq,u['id'])
         config=dict(port=n['port'],enabled=bool(n['enabled']),users=users)
         profile=c.execute("SELECT sni,pub,sid FROM reality WHERE node=?",(n['id'],)).fetchone()
         if profile:config['reality']=dict(profile)

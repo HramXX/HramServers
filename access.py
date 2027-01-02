@@ -251,7 +251,7 @@ def openapi(p,version):
     variants=[]
     for verb,params in [('enable',dict(limit=slots,confirm=dict(boolean,const=True))),('disable',dict(confirm=dict(boolean,const=True))),('limit',dict(limit=slots)),('issue',dict(name=dict(text,maxLength=64,minLength=1))),('revoke',dict(id=ident)),('rotate',dict(id=ident))]:
         variants.append(dict(obj(op=dict(text,const=verb),**params),required=['op',*params],additionalProperties=False))
-    route(keypath,'Управление ключами устройств Xray','customers.write customers.secret',
+    route(keypath,'Управление ключами устройств','customers.write customers.secret',
           dict(oneOf=[dict(device,required=['id']),dict(obj(ok=boolean),required=['ok'])]),dict(oneOf=variants))
     for operation in paths.get('/api/'+keypath,{}).values():
         operation['responses']['404']=response('Клиент не найден',obj(error=text))

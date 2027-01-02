@@ -156,6 +156,7 @@ await customerTab.close();await page.locator('dialog .window-footer [data-action
  const ok=()=>btn('Подтвердить').click({timeout:5000})
  await btn('Открыть').click();await btn('Устройства').click()
  await btn('Включить отдельные ключи').click()
+ await page.getByText(/Прежний общий ключ перестанет работать/).waitFor()
  await page.locator('input[name=confirm]').check()
  await ok()
  await btn('Выдать ключ').waitFor({timeout:4500})
@@ -184,10 +185,10 @@ await customerTab.close();await page.locator('dialog .window-footer [data-action
  await capture(tab,'mobile-device-qr')
  const labels=(await tab.locator('.portal-node p').allInnerTexts()).join(' ')
  for(const label of ['ML-KEM-768','Shadowsocks 2022','Trojan','VMess'])assert(labels.includes(label))
- for(const label of ['Hysteria2','TUIC','AnyTLS'])assert(!labels.includes(label))
+ for(const label of ['Hysteria2','TUIC','AnyTLS'])assert(labels.includes(label))
  await tab.locator('img[alt="QR Shadowsocks 2022"]').waitFor()
  await tab.setViewportSize({width:1440,height:1000})
- for(const [fmt,count] of [['sing-box',5],['mihomo',6],['xray',7]]){
+ for(const [fmt,count] of [['sing-box',8],['mihomo',9],['xray',7]]){
   await tab.locator('#client-format').selectOption(fmt)
   assert.equal(await tab.locator('.portal-node:visible').count(),count)
   const [dl]=await Promise.all([tab.waitForEvent('download'),tab.locator('#client-download').click()])

@@ -17,7 +17,7 @@ def echo(sock):
             sock.sendto(b+b'REPLY',peer)
     except OSError:pass
 
-def main():
+def main(devices=None):
     binary,openssl,sing,meta=[str(Path(p).resolve(strict=True)) for p in sys.argv[1:]]
     pins=['a7d5d91c9ebdb3e20415cb3baadb76d5c3a64ec44674c48bc843ac4d4fa7edf8',
           'a6cef9c2aea0d2bfa6497e21b84ef2405cef0304183e668a5f598309e8b55978',
@@ -104,6 +104,8 @@ def main():
         runner.stop()
         print('PASS production ACL rejects loopback')
         stack.enter_context(patch.object(hysteria_agent,'policy',return_value=['direct(127.0.0.1/32)','reject(all)']))
+        if devices:
+            return devices(s,ids,client,runner,probe,link(0),'hy2',srv.origin,d,cert,key,[binary,sing,meta],origin.server_port)
         runner.apply(cfg)
         probe(a,79);probe(b,137)
         with patch.object(client,'report',side_effect=OSError('offline')):
