@@ -111,6 +111,9 @@ def enroll(a,trust):
         if not a.ca and (cur/'panel-ca.pem').exists():a.ca=str(cur/'panel-ca.pem')
         if not a.tls_ca and (cur/'tls-ca.pem').exists():a.tls_ca=str(cur/'tls-ca.pem')
     print('Панель',a.panel,'· ID',a.id,flush=True)
+    a.panel=boot.https_origin(a.panel)
+    boot.probe(a.panel,a.ca)
+    print('DNS, TLS и HTTPS origin подтверждены')
     token=ns.read_token()
     cfg=ns.authenticate(a.panel,a.id,token,a.ca)
     if ns.core_for(cfg)=='hysteria':pin=ns.HY2

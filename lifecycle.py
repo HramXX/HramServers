@@ -167,6 +167,10 @@ class Setup:
             self.detach()
             raise
         print('Панель запущена на 127.0.0.1:4183')
+        if __name__!='__main__' or os.environ.get('HRAM_BOOTSTRAP_CHILD')=='1':return
+        if origin:print('Проверьте прокси · python3 -I bootstrap.py check',origin)
+        else:print('Вход с ПК · ssh -o ExitOnForwardFailure=yes -N -L 127.0.0.1:14183:127.0.0.1:4183 USER@VPS · http://127.0.0.1:14183')
+        print('Официального релиза пока нет · https://github.com/HramXX/HramServers/releases')
 def main():
     import fcntl
     h.require(os.geteuid()==0 and sys.version_info>=(3,11),'Use sudo with Python 3.11+')

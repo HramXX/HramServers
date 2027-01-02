@@ -366,6 +366,12 @@ class HTTP(http.server.BaseHTTPRequestHandler):
     def dispatch(self,method):
         path=urllib.parse.urlsplit(self.path).path
         s=self.server.store
+        if method=='GET' and path=='/join-ready':
+            with s.db() as c:ready=c.execute('SELECT count(*) FROM admin').fetchone()[0]==1
+            return self.respond(200,dict(service='hramservers',instance=self.server.instance,origin=self.server.origin,ready=ready))
+        if not self.server.origin and (self.headers.get('X-Forwarded-Proto') or self.headers.get('Forwarded') or
+            not re.fullmatch(r'(localhost|127\.0\.0\.1)(:[0-9]+)?',self.headers.get('Host',''),re.I)):
+            return self.respond(403,{'error':'SSH only'})
         if path.startswith('/api/cabinet') or path=='/api/hooks/stripe-test':
             return billing.handle(self,path,method,s)
         if method=='GET' and path in ('/cabinet','/cabinet.js','/cabinet.css'):
@@ -468,6 +474,7 @@ class HTTP(http.server.BaseHTTPRequestHandler):
         if method=='GET' and path=='/api/state':
             data=access.restrict(p,s.report())
             billing.admin_state(s,p,data)
+            if 'nodes.read' in p.scopes or p.owner:data['panel_origin']=self.server.origin
             if JOIN and 'nodes.secret' in p.scopes:data['join_sha']=hashlib.sha256(JOIN).hexdigest()
             if p.owner:
                 with s.db() as c:data['access']=access.directory(c,p)
@@ -566,7 +573,7 @@ def serve(store,port=4183,origin=''):
                 try:billing.tick(self.store)
                 except sqlite3.Error:print('Reminder cycle failed',flush=True)
     srv=Panel(('127.0.0.1',port),HTTP)
-    srv.store=store;srv.origin=origin;srv.attempts={};srv.login_lock=threading.Lock()
+    srv.store=store;srv.origin=origin;srv.instance=secrets.token_hex(16);srv.attempts={};srv.login_lock=threading.Lock()
     return srv
 def main():
     import getpass

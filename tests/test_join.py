@@ -5,6 +5,28 @@ ROOT=Path(__file__).resolve().parents[1]
 sys.path.insert(0,str(ROOT))
 import release,node_join as j,node_setup as ns
 
+def ui_pipe(panel,cert,ident,pin):
+    import shutil,shlex
+    js=(ROOT/'public/app.js').read_text(encoding='utf8')
+    code=js[js.index('function joinCommand'):js.index('const drafts=')]
+
+    gen=code+'console.log(joinCommand(...process.argv.slice(1)))'
+    cmd=subprocess.check_output(['node','-e',gen,panel,ident,'/ca.pem',pin],text=True).strip()
+    # Never run sudo in tests. Stop after the same signed verifier.
+    download,guard=cmd.split(' | sudo ',1)
+    argv=shlex.split(guard)
+    assert argv[:2]==['/bin/bash','-c']
+    assert argv[2].endswith('/bin/bash "$f" "$@"')
+    argv[2]=argv[2].replace('/bin/bash "$f" "$@"','/bin/bash "$f" verify')
+    prefix=''
+    if os.name=='nt':
+        argv[2]=argv[2].replace('/var/tmp/','/tmp/')
+        prefix='python3() { PATH="$ORIGINAL" "$PYEXE" "$@"; }\nexport -f python3\nexport ORIGINAL="$PATH"\n'
+        gitcurl=Path(shutil.which('bash')).parents[2]/'mingw64/bin/curl.exe'
+        if gitcurl.exists():download=shlex.quote(gitcurl.as_posix())+download[4:]
+    command=prefix+download.replace('/ca.pem',shlex.quote(cert.as_posix()))+' | '+shlex.join(argv)
+    return subprocess.run(['bash','-c',command],capture_output=True,timeout=25,env=dict(os.environ,PYEXE=Path(sys.executable).as_posix()))
+
 class Join(unittest.TestCase):
     def setUp(self):
         d=tempfile.TemporaryDirectory();self.addCleanup(d.cleanup);self.w=Path(d.name)
@@ -78,25 +100,7 @@ class Join(unittest.TestCase):
         subprocess.run(['openssl','genpkey','-algorithm','ED25519','-out',str(private)],check=True)
         pem=subprocess.check_output(['openssl','pkey','-in',str(private),'-pubout'])
         asset=release.join_script(ROOT,private,pem)
-        js=(ROOT/'public/app.js').read_text(encoding='utf8')
-        code=js[js.index('function joinCommand'):js.index('const drafts=')]
-        def execute(pin):
-            gen=code+'console.log(joinCommand(...process.argv.slice(1)))'
-            cmd=subprocess.check_output(['node','-e',gen,panel,'10000000-0000-4000-9000-000000000000','/ca.pem',pin],text=True).strip()
-            # Never run sudo in tests. Stop after the same signed verifier.
-            download,guard=cmd.split(' | sudo ',1)
-            argv=shlex.split(guard)
-            self.assertEqual(argv[:2],['/bin/bash','-c'])
-            self.assertTrue(argv[2].endswith('/bin/bash "$f" "$@"'))
-            argv[2]=argv[2].replace('/bin/bash "$f" "$@"','/bin/bash "$f" verify')
-            prefix=''
-            if os.name=='nt':
-                argv[2]=argv[2].replace('/var/tmp/','/tmp/')
-                prefix='python3() { PATH="$ORIGINAL" "$PYEXE" "$@"; }\nexport -f python3\nexport ORIGINAL="$PATH"\n'
-                gitcurl=Path(shutil.which('bash')).parents[2]/'mingw64/bin/curl.exe'
-                if gitcurl.exists():download=shlex.quote(gitcurl.as_posix())+download[4:]
-            command=prefix+download.replace('/ca.pem',shlex.quote(cert.as_posix()))+' | '+shlex.join(argv)
-            return subprocess.run(['bash','-c',command],capture_output=True,timeout=25,env=dict(os.environ,PYEXE=Path(sys.executable).as_posix()))
+        def execute(pin):return ui_pipe(panel,cert,'10000000-0000-4000-9000-000000000000',pin)
         with patch.object(server,'JOIN',asset):
             result=execute(ns.digest(asset))
             self.assertEqual(result.returncode,0,result.stderr)

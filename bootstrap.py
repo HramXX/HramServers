@@ -71,7 +71,8 @@ def download(work,version,pem,url):
     print('Подпись и SHA-256 проверены ·',version,flush=True)
 
 def check_os(info,arch):
-    need((info.get('ID'),info.get('VERSION_ID')) in [('ubuntu','24.04'),('debian','12')],'Нужна Ubuntu 24.04 или Debian 12')
+    need((info.get('ID'),info.get('VERSION_ID')) in [('ubuntu','24.04'),('debian','12')],'Нужна Ubuntu 24.04 x86_64')
+    if info.get('ID')=='debian':print('Debian 12 · экспериментально, чистая установка не проверена')
     need(arch=='x86_64','Поддерживается только x86_64')
 def deps():
     need(sys.version_info>=(3,11),'Нужен Python 3.11+')
@@ -80,6 +81,82 @@ def deps():
         need(shutil.which(name),'Отсутствует '+name+' · проверьте openssl systemd passwd libc-bin util-linux')
     need(subprocess.check_output(['openssl','version']).startswith(b'OpenSSL 3.'),'Нужен OpenSSL 3')
     need(ssl.create_default_context().get_ca_certs(),'Нужны ca-certificates')
+
+def https_origin(panel):
+    u=urllib.parse.urlsplit(panel)
+    try:port=u.port
+    except ValueError:port=0
+    need(re.fullmatch(r'https://[A-Za-z0-9.-]+(?::[0-9]{1,5})?',panel) and u.hostname and
+         all(re.fullmatch(r'[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?',part) for part in u.hostname.split('.')) and
+         port!=0,'Нужен HTTPS origin без пути, например https://panel.example.org:8443. Без HTTPS выберите 1 (SSH).')
+    return 'https://'+u.hostname+(':'+str(port) if port and port!=443 else '')
+
+def probe(panel,ca=None,*,local=False,preinstall=False,allow_ssh=False):
+    import ssl,socket,http.client
+    panel=https_origin(panel)
+    u=urllib.parse.urlsplit(panel)
+    try:
+        ctx=ssl.create_default_context(cafile=ca or None)
+        conn=http.client.HTTPSConnection(u.hostname,u.port or 443,timeout=6,context=ctx)
+        try:
+            conn.connect()
+            if preinstall:return
+            conn.request('GET','/join-ready',headers={'Cache-Control':'no-cache'})
+            r=conn.getresponse()
+            data=r.read(2049)
+            need(r.status==200 and len(data)<=2048 and r.headers.get_content_type()=='application/json',
+                 'HTTPS отвечает, но /join-ready не найден. Проверьте server_name, порт и proxy_pass вместо default nginx.')
+            info=json.loads(data)
+        finally:conn.close()
+    except socket.gaierror:raise ValueError('DNS · проверьте A/AAAA домена панели') from None
+    except (ssl.SSLError,FileNotFoundError,PermissionError):raise ValueError('TLS · проверьте имя, срок сертификата, цепочку и путь CA') from None
+    except (OSError,http.client.HTTPException):raise ValueError('HTTPS · нет связи с панелью. Проверьте порт и прокси.') from None
+    except (UnicodeError,json.JSONDecodeError):raise ValueError('Ожидалась панель HramServers, проверьте прокси') from None
+    need(isinstance(info,dict) and info.get('service')=='hramservers' and info.get('ready') is True and
+         re.fullmatch('[0-9a-f]{32}',str(info.get('instance',''))),'Нужна готовая панель RC.17+ за HTTPS')
+    need(allow_ssh or info.get('origin'),'Панель в режиме SSH. Сначала настройте HTTPS через bootstrap.py https.')
+    need(info.get('origin')==panel or (allow_ssh and info.get('origin')==''),'Не совпадает HTTPS origin панели')
+    if local:
+        need(json.loads(get('http://127.0.0.1:4183/join-ready',2048))==info,'Прокси ведёт к другой панели')
+    return info
+
+def transition(path,origin,ca,restart):
+    need(path.is_file() and not path.is_symlink(),'Проверьте файл origin')
+    old=path.read_bytes()
+    if origin:probe(origin,ca,local=True,allow_ssh=True)
+    if old.decode().strip()==origin:return
+    need(not old.strip() or not origin,'Для смены домена сначала вернитесь к SSH')
+    def replace(data):
+        with tempfile.NamedTemporaryFile(dir=path.parent,delete=False) as f:
+            f.write(data);f.flush();os.fsync(f.fileno())
+        try:
+            os.chmod(f.name,0o644)
+            os.replace(f.name,path)
+        finally:Path(f.name).unlink(missing_ok=True)
+    try:
+        replace(origin.encode())
+        restart()
+        if origin:probe(origin,ca,local=True)
+    except BaseException:
+        replace(old)
+        restart()
+        print('Вернули прежний origin. Узел не устанавливался.')
+        raise
+
+def configure(origin,ca=None):
+    import fcntl,time
+    def restart():
+        subprocess.run(['systemctl','restart','hramservers.service'],check=True,timeout=45)
+        for _ in range(30):
+            try:
+                if json.loads(get('http://127.0.0.1:4183/healthz',512)).get('ready') is True:return
+            except (OSError,ValueError):pass
+            time.sleep(.3)
+        raise ValueError('Панель не ответила на /healthz')
+    with open('/run/hramservers-install.lock','a') as installation,(BASE/'lock').open('a') as lock:
+        for file in (installation,lock):fcntl.flock(file,fcntl.LOCK_EX|fcntl.LOCK_NB)
+        need(not (BASE/'pending').exists(),'Сначала завершите восстановление панели')
+        transition(CONFIG/'origin',https_origin(origin) if origin else '',ca,restart)
 
 def diagnose():
     v=(BASE/'active').read_text().strip()
@@ -94,8 +171,8 @@ def diagnose():
     need(active and json.loads(get('http://127.0.0.1:4183/healthz',512))==dict(version=v,ready=True),
         'Проверьте sudo journalctl -u hramservers -n 30')
     origin=(CONFIG/'origin').read_text().strip()
-    if origin:print('HTTPS ·',origin,'· проверьте свой обратный прокси')
-    else:print('На своём ПК замените USER и VPS и выполните ssh -N -L 14183:127.0.0.1:4183 USER@VPS\nОткройте http://127.0.0.1:14183')
+    if origin:print('Откройте после проверки прокси ·',origin,'· диагностика из исходников · python3 -I bootstrap.py check',origin)
+    else:print('Только SSH · адрес VPS в браузере может открыть default nginx. Для узлов нужен HTTPS, см. Сеть.\nНа своём ПК замените USER и VPS и выполните ssh -o ExitOnForwardFailure=yes -N -L 127.0.0.1:14183:127.0.0.1:4183 USER@VPS\nОткройте http://127.0.0.1:14183')
     print('Статус · sudo hramctl status    Обновить · sudo hramctl update',flush=True)
 
 def ask(tty,label,default=''):
@@ -104,17 +181,20 @@ def ask(tty,label,default=''):
     need(line,'Ввод прерван')
     return line.strip() or default
 
-def node(tty,src,origin):
+def node(tty,src,origin,ca=None):
     panel=origin or ask(tty,'HTTPS-адрес панели')
-    need(re.fullmatch(r'https://[a-zA-Z0-9.-]+(?::[0-9]{1,5})?',panel),'Нужен HTTPS без пути')
+    panel=https_origin(panel)
+    if ca is None:ca=ask(tty,'Путь к CA панели или Enter для системного доверия')
+    probe(panel,ca,local=bool(origin))
+    print('DNS, TLS и панель проверены. Создайте узел в разделе Сеть → Добавить узел.')
     if (src/'join.sh').is_file():
         ident=ask(tty,'UUID узла')
-        ca=ask(tty,'Путь к CA панели или Enter для системного доверия')
         args=['/bin/bash',str(src/'join.sh'),panel,ident]
         if ca:args+=['--ca',ca]
         return subprocess.run(args,cwd=src,stdin=tty,check=True)
     args=[sys.executable,'-EBs','node_setup.py','install','--panel',panel]
-    for field,label in [('id','UUID узла'),('binary','Абсолютный путь к Xray'),('version','Версия Xray'),('sha256','Доверенный SHA-256 Xray'),('ca','CA панели или Enter')]:
+    if ca:args+=['--ca',ca]
+    for field,label in [('id','UUID узла'),('binary','Абсолютный путь к Xray'),('version','Версия Xray'),('sha256','Доверенный SHA-256 Xray')]:
         value=ask(tty,label)
         if value:args+=['--'+field,value]
     kind=ask(tty,'1 · TLS   2 · REALITY')
@@ -132,20 +212,30 @@ def install(work,tty,pem,mode):
         if mode=='3':return
         mode='1'
     if mode=='3':return node(tty,src,'')
+    ca=None
     partial=JOURNAL.exists() and json.loads(JOURNAL.read_bytes())['phase']!='installed'
     if (BASE/'active').exists() and not partial:
         need((CONFIG/'release.pem').read_bytes()==pem,'Установлен другой ключ доверия')
         print('Существующая панель сохранена. Обновление не выполнялось. Для обновления выполните sudo hramctl update.',flush=True)
     else:
-        if mode=='2':print('Для подключения узла подготовьте HTTPS-прокси и свободный порт Xray. Шаг узла можно повторить отдельно.')
-        origin=ask(tty,'Адрес своего прокси https://host или Enter для доступа по SSH')
-        subprocess.run([sys.executable,'-EBs','lifecycle.py','install',str(work/'release.pem'),sha(pem),origin],
-                       cwd=src,stdin=tty,check=True)
+        origin=ask(tty,'HTTPS обязателен даже на одном VPS · адрес готового прокси' if mode=='2' else 'Enter · только SSH (рекомендуется) или адрес готового HTTPS-прокси')
+        if origin or mode=='2':
+            origin=https_origin(origin)
+            ca=ask(tty,'CA панели или Enter для системного доверия')
+            probe(origin,ca,preinstall=True)
+        subprocess.run([sys.executable,'-EBs','lifecycle.py','install',str(work/'release.pem'),sha(pem),''],
+                       cwd=src,stdin=tty,check=True,env=dict(os.environ,HRAM_BOOTSTRAP_CHILD='1'))
+        if origin:
+            try:configure(origin,ca)
+            except Exception:
+                print('HTTPS не подтверждён. Узел не создан. Проверьте режим доступа через status.')
+                diagnose()
+                raise
     diagnose()
     if mode=='2':
         origin=(CONFIG/'origin').read_text().strip()
-        print('Создайте узел в панели. Нужны рабочий HTTPS, токен узла и проверенный Xray.')
-        node(tty,src,origin)
+        need(origin,'Установлена SSH-панель. Сначала настройте HTTPS по инструкции в разделе Сеть, затем повторите. Узел не создан.')
+        node(tty,src,origin,ca)
 
 def main(version,pem,url):
     args=sys.argv[1:]
@@ -164,6 +254,8 @@ def main(version,pem,url):
         interactive(work,pem)
 
 def interactive(work,pem):
+    print('Предрелиз · официального релиза пока нет · https://github.com/HramXX/HramServers/releases')
+    print('1 · вход через SSH без домена. Для 2 и 3 нужен готовый HTTPS-прокси с доверенным сертификатом.')
     with open('/dev/tty',encoding='utf-8') as tty:
         mode=ask(tty,'1 · Панель [Enter]   2 · Панель и локальный узел   3 · Присоединить узел','1')
         need(mode in ('1','2','3'),'Неизвестный вариант')
@@ -176,6 +268,64 @@ def entry(*args):
     except OSError as e:raise SystemExit('Проверьте доступ к релизу, права, место на диске и интерактивный терминал.')
     except ValueError as e:raise SystemExit(str(e))
     except Exception as e:raise SystemExit('Установка прервана · '+type(e).__name__+' · проверьте терминал, зависимости и доступ к релизу')
+
+def proxy_example(origin,cert,key,ca=None):
+    u=urllib.parse.urlsplit(https_origin(origin))
+    need(u.port and 1024<=u.port<=65535 and u.port!=4183,'Выберите выделенный порт от 1024, кроме 4183')
+    need('.' in u.hostname and not u.hostname.replace('.','').isdigit(),'Укажите домен')
+    for path in (cert,key):
+        need(Path(path).is_absolute() and re.fullmatch(r'/[a-zA-Z0-9_./-]+',Path(path).as_posix()[len(Path(path).drive):]) and '..' not in Path(path).parts,'Нужен абсолютный путь к PEM')
+    import ssl,socket
+    for ip in ('127.0.0.1','0.0.0.0'):
+        with socket.socket() as port:port.bind((ip,u.port))
+    ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER).load_cert_chain(cert,key,password='')
+    subprocess.run(['openssl','x509','-in',cert,'-noout','-checkend','0'],check=True,stdout=subprocess.DEVNULL)
+    subprocess.run(['openssl','verify',*(['-CAfile',ca] if ca else []),'-purpose','sslserver','-verify_hostname',u.hostname,'-untrusted',cert,cert],check=True,stdout=subprocess.DEVNULL)
+    print(f"""pid nginx.pid;
+error_log stderr crit;
+events {{}}
+http {{
+    access_log off;
+    client_body_temp_path client_body;
+    proxy_temp_path proxy;
+    fastcgi_temp_path fastcgi;
+    uwsgi_temp_path uwsgi;
+    scgi_temp_path scgi;
+    server {{
+        listen {u.port} ssl;
+        server_name {u.hostname};
+        ssl_certificate {cert};
+        ssl_certificate_key {key};
+        ssl_protocols TLSv1.2 TLSv1.3;
+        if ($host != {u.hostname}) {{ return 421; }}
+        location / {{
+            proxy_pass http://127.0.0.1:4183;
+            proxy_set_header Host $http_host;
+            proxy_set_header X-Forwarded-Proto https;
+            proxy_cache off;
+        }}
+    }}
+}}""")
+
+# Only standalone source checkout. Embedded installers read Python from stdin.
+if __name__=='__main__' and globals().get('__file__','').endswith('bootstrap.py'):
+    import argparse
+    parser=argparse.ArgumentParser()
+    parser.add_argument('action',choices=['proxy','https','check','ssh'])
+    parser.add_argument('params',nargs='*')
+    parser.add_argument('--ca')
+    a=parser.parse_args()
+    try:
+        need(len(a.params)==dict(proxy=3,https=1,check=1,ssh=0)[a.action],'Проверьте параметры по README.md')
+        if a.action=='proxy':proxy_example(*a.params,ca=a.ca)
+        elif a.action=='check':
+            probe(a.params[0],a.ca)
+            print('DNS, TLS и origin панели проверены')
+        else:
+            need(sys.platform=='linux' and os.geteuid()==0,'Нужен sudo на Linux')
+            configure(a.params[0] if a.params else '',a.ca)
+            diagnose()
+    except (OSError,ValueError,subprocess.SubprocessError) as e:raise SystemExit(str(e))
 
 def join_entry(pem,payload,signature):
     import base64

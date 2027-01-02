@@ -52,6 +52,7 @@ class Hy2(unittest.TestCase):
         factory=tempfile.TemporaryDirectory
         with contextlib.ExitStack() as stack:
             root=Path(stack.enter_context(factory()))
+            stack.enter_context(patch.object(node_join.boot,"probe"))
             def mock(obj,name,**kw):return stack.enter_context(patch.object(obj,name,**kw))
             mock(node_join.platform,'system',return_value='Linux')
             mock(node_join.platform,'machine',return_value='x86_64')

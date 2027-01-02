@@ -86,7 +86,35 @@ def main():
             s.action('customers',c['id'],'toggle',{})
             args=types.SimpleNamespace(panel=srv.origin,id=n['id'],version=binary_version,sha256=hashlib.sha256(binary_data).hexdigest(),ca=cert,cert=None if local else cert,tls_ca=None if local else cert,reality=bool(local))
             stage=d/'managed'
-            node_setup.stage(stage,args,n['token'],agent.config(),binary_data,json.dumps(local).encode() if local else key.read_bytes())
+            if '--join' in sys.argv:
+                import contextlib,node_join,release,test_join
+                assert not local
+                signing=d/'one-off'
+                subprocess.run([openssl,'genpkey','-algorithm','ED25519','-out',str(signing)],check=True)
+                pem=subprocess.check_output([openssl,'pkey','-in',str(signing),'-pubout'])
+                asset=release.join_script(test_join.ROOT,signing,pem)
+                with patch.object(server,'JOIN',asset):
+                    result=test_join.ui_pipe(srv.origin,cert,n['id'],node_setup.digest(asset))
+                    assert result.returncode==0 and b'Ed25519 OK' in result.stdout,result.stderr
+                def activate(a,auth):
+                    token,cfg=auth
+                    node_setup.stage(stage,a,token,cfg,Path(a.binary).read_bytes(),node_setup.private(a.key))
+                factory=tempfile.TemporaryDirectory
+                with contextlib.ExitStack() as stack:
+                    def fake(obj,name,**kw):stack.enter_context(patch.object(obj,name,**kw))
+                    fake(node_setup,'BASE',new=d/'not-installed')
+                    fake(node_join.platform,'system',return_value='Linux')
+                    fake(node_join.platform,'machine',return_value='x86_64')
+                    fake(node_join,'platform_pin',return_value=dict(version=binary_version,binary=args.sha256))
+                    fake(node_join,'obtain',return_value=binary_data)
+                    fake(node_join,'local_path',side_effect=[cert,key])
+                    fake(node_join.tempfile,'TemporaryDirectory',side_effect=lambda **kw:factory(dir=d))
+                    fake(node_setup,'read_token',return_value=n['token'])
+                    fake(node_setup,'install',side_effect=activate)
+                    node_join.enroll(args,node_setup.digest(pem))
+                print('PASS UI pipe verification, real HTTPS preflight, enrollment and staging')
+            else:
+                node_setup.stage(stage,args,n['token'],agent.config(),binary_data,json.dumps(local).encode() if local else key.read_bytes())
             if os.name=='nt':(stage/'xray').rename(stage/'xray.exe')
             with patch.object(node_setup,'ROOT',stage),patch.object(node_setup,'DATA',d/'managed-data'),patch.dict(os.environ,CREDENTIALS_DIRECTORY=str(stage/'private')),patch.object(sys,'argv',[]),patch.object(node_agent,'notify_ready',side_effect=Ready):
                 try:node_setup.serve()

@@ -100,7 +100,7 @@ export ORIGINAL="$PATH"
             import access,secrets,server
             session=secrets.token_urlsafe(32)
             calls=[]
-            def run(args,cwd,stdin,check):
+            def run(args,cwd,stdin,check,env):
                 self.assertEqual(cwd,w/'src')
                 self.assertEqual(args[2:4],['lifecycle.py','install'])
                 self.assertEqual(args[5],hashlib.sha256(self.pem).hexdigest())
@@ -123,9 +123,38 @@ export ORIGINAL="$PATH"
                 self.assertEqual(before,db.read_bytes());self.assertEqual(len(calls),2)
                 with server.Store(db).db() as c:self.assertTrue(access.resolve(c,access.digest(session),False).owner)
 
+    def test_proxy(self):
+        import ssl
+        with patch.object(ssl,'SSLContext') as ctx,patch.object(subprocess,'run') as run:
+            for arg in ('https://a.example','https://a.example:80','https://a.example:4183','https://a.example:443'):
+                with self.assertRaises(ValueError):b.proxy_example(arg,'/a','/b')
+            with self.assertRaises(ValueError):b.proxy_example('https://a.example:8443','/a;','/b')
+            ctx.assert_not_called();run.assert_not_called()
+
+    def test_https_transition(self):
+        with tempfile.TemporaryDirectory() as d:
+            path=Path(d)/'origin';path.write_bytes(b'')
+            origin='https://panel.example:8443'
+            seen=[]
+            def restart():seen.append(path.read_text())
+            with patch.object(b,'probe',side_effect=[{},ValueError('wrong instance')]),self.assertRaisesRegex(ValueError,'wrong instance'):
+                b.transition(path,origin,None,restart)
+            self.assertEqual(seen,[origin,''])
+            self.assertEqual(path.read_bytes(),b'')
+            with patch.object(b,'probe'):
+                b.transition(path,origin,None,restart)
+                b.transition(path,origin,None,restart)
+            self.assertEqual(seen,[origin,'',origin])
+
+    def test_combined_requires_https(self):
+        with patch.object(b,'BASE',self.work/'absent'),patch.object(subprocess,'run') as run:
+            for url in ['', 'http://localhost', 'https://example.org:65536','https://a/abc']:
+                with self.assertRaisesRegex(ValueError,'HTTPS'):b.install(self.work,io.StringIO(url+'\n'),self.pem,'2')
+            run.assert_not_called()
+
     def test_node_options(self):
-        with patch.object(subprocess,'run') as run:
-            b.node(io.StringIO('id\n/opt/xray\n26\nabc\n\n2\n/root/local.json\n'),ROOT,'https://localhost')
+        with patch.object(b,'probe'),patch.object(subprocess,'run') as run:
+            b.node(io.StringIO('\nid\n/opt/xray\n26\nabc\n2\n/root/local.json\n'),ROOT,'https://localhost')
             args=run.call_args.args[0]
             self.assertIn('--reality',args);self.assertNotIn('--token',args)
             with self.assertRaises(ValueError):b.node(io.StringIO('http://host\n'),ROOT,'')

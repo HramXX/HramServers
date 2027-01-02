@@ -97,6 +97,12 @@ await page.getByRole('button',{name:'Открыть'}).click();await page.getByR
 await page.getByRole('button',{name:'Открыть'}).click();await page.getByRole('button',{name:'Приостановить'}).click();await page.getByRole('button',{name:'Подтвердить'}).click();await page.locator('dialog').waitFor({state:'hidden'});assert.equal((await ctx.request.get(url)).status(),404);
 await page.getByRole('button',{name:'Открыть'}).click();await page.getByRole('button',{name:'Удалить'}).click();await page.getByRole('button',{name:'Подтвердить'}).click();await page.getByText('Клиенты не найдены').waitFor();
 await page.getByRole('button',{name:'Сеть',exact:true}).click();await shot('nodes')
+await page.locator('#access-guide summary').click()
+await page.getByText(/bootstrap.py https/).first().waitFor()
+await shot('ssh-guide')
+await page.setViewportSize({width:390,height:844});await shot('mobile-ssh-guide')
+await page.setViewportSize({width:1440,height:1000})
+await page.locator('#access-guide summary').click()
 await page.locator('input[data-list=nodes]').fill('North')
 assert.equal(await page.locator('#list-nodes tr h3').count(),1)
 await page.locator('input[data-list=nodes]').fill('')
@@ -106,6 +112,10 @@ await shot('nodes-empty')
 await page.locator('select[data-list=nodes][data-field=state]').selectOption('')
 await page.locator('select[data-list=nodes][data-field=order]').selectOption('-name')
 assert.match(await page.locator('#list-nodes h3').first().innerText(),/West/)
+await page.route('**/api/state',async route=>{
+ const response=await route.fetch()
+ await route.fulfill({response,json:{...await response.json(),panel_origin:'https://panel.example.invalid'}})
+})
 for(const mode of ['trojan','vmess','hy2','tuic','anytls']){
  await page.getByRole('button',{name:'Добавить узел'}).click()
  const form=page.locator('#window-form')
@@ -136,6 +146,7 @@ for(const mode of ['trojan','vmess','hy2','tuic','anytls']){
  await page.locator('dialog[open]').waitFor({state:'hidden'})
 }
 await page.getByRole('button',{name:'Добавить узел'}).click();await page.locator('dialog select[name=transport]').selectOption('reality')
+// Exercise the configured-origin UI without installing a browser CA. Real TLS is tested separately.
 await page.getByText('Публичный ключ · pub').waitFor();await page.locator('#gen-host').fill('https://panel.example.invalid')
 await page.locator('dialog [name=sni]').fill('bad;name.example')
 assert.ok(await page.locator('#gen-copy').isDisabled())
@@ -186,6 +197,7 @@ assert.ok(await join.locator('#copy-command').isDisabled())
 await join.locator('[name=binary]').fill('/opt/xray')
 assert.match(await join.locator('#command').innerText(),/node_setup.py install --panel/)
 await join.locator('[name=method]').selectOption('auto')
+await page.unroute('**/api/state')
 await page.getByText('Проверить статус').click()
 await page.getByText(/Агент ещё не отчитался/).waitFor()
 await page.setViewportSize({width:390,height:844})

@@ -21,6 +21,14 @@ class Integration(unittest.TestCase):
             with e:
                 self.assertEqual(e.code,expect)
                 return json.loads(e.read()) if not raw else e.read()
+    def test_ssh_panel(self):
+        host='127.0.0.1:14183'
+        self.req('/api/login',dict(login='test',password=self.pw),headers={'Host':host,'Origin':'http://'+host})
+        self.assertFalse(self.req('/api/state')['panel_origin'])
+        for headers in ({'Host':'panel.example'},{'X-Forwarded-Proto':'https'}):
+            self.req('/api/state',expect=403,headers=headers)
+        self.assertEqual(self.req('/join-ready',headers={'Host':'panel.example'})['origin'],'')
+
     def test_bot(self):
         import bot
         out=[]

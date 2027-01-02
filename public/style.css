@@ -203,3 +203,12 @@ input:not([type=checkbox]),textarea,select{font-size:16px}
 .delivery .token{max-width:100%;overflow-wrap:anywhere}
 .delivery .qr{justify-self:center}
 @media(max-width:640px){.format-grid{grid-template-columns:minmax(0,1fr)}}
+
+.access-guide{border:1px solid var(--line);border-radius:7px;background:#171b1f;min-width:0;overflow-wrap:anywhere}
+.access-guide summary,.access-guide summary span{display:flex;align-items:center;gap:12px}
+.access-guide summary{cursor:pointer;justify-content:space-between;padding:16px;flex-wrap:wrap;font-weight:600}
+.access-guide svg{width:18px;height:18px;flex:none}
+.access-guide strong,.access-guide a{color:#91d9be;font-size:13px}
+.access-guide section{border-top:1px solid var(--line);padding:18px;display:grid;grid-template-columns:minmax(0,1fr);gap:12px;line-height:1.55}
+.access-guide section p{color:#bdc5cc;margin:0;max-width:82ch}
+.access-guide pre{white-space:pre-wrap;overflow-wrap:anywhere;margin:0}

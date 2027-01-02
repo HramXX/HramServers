@@ -199,6 +199,10 @@ def install(a,auth=None):
     need(bool(a.reality)!=bool(a.cert and a.key) and (not a.reality or not (a.key or a.cert or a.tls_ca)),'Choose either TLS certificate and key, or REALITY file')
     need(sys.stdin.isatty(),'Interactive terminal required')
     if auth is None:
+        import bootstrap
+        a.panel=bootstrap.https_origin(a.panel)
+        try:bootstrap.probe(a.panel,a.ca)
+        except ValueError as err:raise SystemExit(str(err))
         token=read_token()
         cfg=authenticate(a.panel,a.id,token,a.ca)
     else:token,cfg=auth

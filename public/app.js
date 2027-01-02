@@ -97,9 +97,20 @@ function nodeRows(){
  '<div class="actions">'+button('Подключение','setup:nodes:'+x.id)+button('Управление','detail:nodes:'+x.id)+button(x.enabled?'Отключить':'Включить','toggle:nodes:'+x.id)+'</div>'
  ]))
 }
+function accessGuide(){
+ const origin=S.panel_origin
+ return '<details class="access-guide" id="access-guide"><summary><span>'+ico('server')+(origin?'HTTPS настроен · '+esc(origin):'Только SSH · для узлов нужен HTTPS')+'</span><strong>Инструкция</strong></summary>'+
+ '<section><b>01 / Вход с компьютера</b><p>'+(origin?'Открывайте настроенный адрес панели. Проверка сертификата выполняется с узла перед вводом токена.':'Не открывайте IP сервера в браузере. Там может быть стартовая страница nginx. Оставьте этот туннель открытым и перейдите на http://127.0.0.1:14183.')+'</p>'+
+ (origin?'':'<pre>ssh -o ExitOnForwardFailure=yes -N -L 127.0.0.1:14183:127.0.0.1:4183 USER@VPS</pre>')+
+ '<b>02 / Доверенный адрес</b><p>Даже для одного VPS нужен домен с верными A/AAAA, действующий сертификат и отдельный порт. Прокси должен передавать Host и X-Forwarded-Proto https на 127.0.0.1:4183. Замените пример своим адресом. В проверенной копии исходников следуйте README → HTTPS, затем запустите на сервере панели.</p>'+
+ '<pre>sudo python3 -I bootstrap.py https '+esc(origin||'https://panel.example.org:8443')+'</pre>'+
+ '<b>03 / Проверка с узла</b><pre>python3 -I bootstrap.py check '+esc(origin||'https://panel.example.org:8443')+'</pre>'+
+ '<p>После проверки войдите по HTTPS, добавьте узел и откройте «Подключение». Токен вводите только в скрытом запросе. Для возврата к SSH используйте sudo python3 -I bootstrap.py ssh.</p>'+
+ '<p>Официального релиза пока нет. <a href="https://github.com/HramXX/HramServers/releases" target="_blank" rel="noreferrer">GitHub Releases ↗</a></p></section></details>'
+}
 function nodes(){
  return head(meta.nodes[2],meta.nodes[3],button('Добавить узел','create:nodes','primary','plus'))+
- block('Узлы сети','Всего · '+S.nodes.length,controls('nodes',{name:'Имя',region:'Регион',heartbeat:'Сигнал'},{online:'В сети',offline:'Не подключён',error:'Ошибка',paused:'Приостановлен'},'Узел, адрес или регион')+'<div id="list-nodes">'+nodeRows()+'</div>')+
+ accessGuide()+block('Узлы сети','Всего · '+S.nodes.length,controls('nodes',{name:'Имя',region:'Регион',heartbeat:'Сигнал'},{online:'В сети',offline:'Не подключён',error:'Ошибка',paused:'Приостановлен'},'Узел, адрес или регион')+'<div id="list-nodes">'+nodeRows()+'</div>')+
  block('Подключение агента','Для выделенного сервера','<p class="hint">Подготовьте HTTPS-адрес панели. Ядро зависит от выбранного протокола. Откройте «Подключение» в строке узла для инструкции и диагностики.</p>')
 }
 const invoiceLabels={open:'Открыт',test_paid:'Оплачен в тесте',cancelled:'Отменён'}
@@ -140,6 +151,7 @@ function dashboard(){
  const t=tally(),n=S.nodes
  const row=(label,count,target)=>'<button class="task" data-action="'+target+'"><span>'+label+'</span><b>'+count+'</b>'+ico('arrow')+'</button>'
  return head('Операционный центр','Сводка на '+time(S.time),button('Обновить','refresh','','refresh')+button('Новый клиент','create:customers','primary','plus'))+
+ (!S.panel_origin&&!n.length?accessGuide():'')+
  '<div class="grid stats">'+metric('Активные подписки',t.active,'Всего клиентов · '+S.customers.length,'users')+metric('Узлы в сети',t.online+' / '+n.length,'По сигналу агента','server')+metric('Трафик',volume(n.reduce((a,x)=>a+x.up+x.down,0)),'Суммарно по узлам','grid')+metric('Поступления',money(t.revenue),'Ручной журнал · всё время','money')+'</div>'+
  '<div class="grid overview">'+expiryChart()+block('Требуют внимания','Перейти к списку',row('Истекают за 7 дней',t.soon,'clients:soon')+row('Истекли',t.expired,'clients:expired')+row('Квота исчерпана',S.customers.filter(x=>x.status==='limited').length,'clients:limited')+row('Приостановлены',t.paused,'clients:paused'))+'</div>'+
  '<div class="grid overview">'+block('События','Последние действия',events(S.audit.slice(0,5)),button('Весь журнал','nav:audit'))+
@@ -171,7 +183,7 @@ const drafts=new Map()
 function wizard(id){
  const x=get('nodes',id)
  if(!x){dlg.close();return notify('Узел удалён')}
- const d=drafts.get(id)||{method:S.join_sha?'auto':'expert',kind:'remote',panel:S.settings.public_url||(/^https:/.test(location.origin)?location.origin:''),binary:'/opt/stage/'+({tuic:'sing-box',anytls:'sing-box',hy2:'hysteria'}[x.wire]||'xray'),meter:'/opt/stage/hysteria',cert:'/root/fullchain.pem',key:'/root/key.pem',reality:'/root/reality.json'}
+ const d=drafts.get(id)||{method:S.join_sha?'auto':'expert',kind:'remote',panel:S.panel_origin||'',binary:'/opt/stage/'+({tuic:'sing-box',anytls:'sing-box',hy2:'hysteria'}[x.wire]||'xray'),meter:'/opt/stage/hysteria',cert:'/root/fullchain.pem',key:'/root/key.pem',reality:'/root/reality.json'}
  drafts.set(id,d)
  const fallback=x.heartbeat&&x.heartbeat<=S.time-90?'Нет свежего сигнала. Проверьте службу, сеть и сертификат.':!x.heartbeat?'Агент ещё не отчитался. После установки обновите статус.':!x.synced?'Проверьте порт, домен и профиль на узле.':'Отчёт получен. Проверьте доступность через VPN-клиент.'
  const line=(label,key)=>field(label,key,d[key]||'','text',false)
@@ -182,7 +194,7 @@ function wizard(id){
  '<section><b>02 / Подключение</b>'+selectField('Способ установки','method',[...(S.join_sha?[{id:'auto',name:'Одна команда · '+core+' автоматически'}]:[]),{id:'expert',name:'Вручную из исходников'}],d.method)+
  (S.join_sha?'':'<p>В этой сборке нет подписанного комплекта. Доступен ручной способ.</p>')+
  '<div class="form-grid">'+line('HTTPS-адрес панели','panel')+line('Свой CA панели · путь при необходимости','ca')+'</div>'+
- '<div id="automatic"><p>Ubuntu 24.04 или Debian 12 · x86_64. Узел проверит подпись комплекта, загрузит '+(metered?'sing-box 1.14.13 и Hysteria 2.14.2, проверит SHA-256 обоих файлов. Откройте только '+(x.wire==='anytls'?'TCP ':'UDP ')+x.port+' для клиентов. Второй процесс доступен лишь на этом сервере.':x.wire==='hy2'?'Hysteria 2.14.2 из apernet/hysteria и сверит размер и SHA-256. Разрешите UDP на порту '+x.port+' в правилах вашего VPS.':'Xray из XTLS/Xray-core и сверит хеши архива и бинарника.')+'</p><p>'+(x.reality?'Подготовьте на узле файл /root/reality.json из шага создания профиля.':'Используются локальные сертификаты Let’s Encrypt. Если они не найдены, укажите пути в терминале.')+'</p><p>Сверьте адрес панели перед запуском. Повторите команду после замены токена.</p></div>'+
+ '<div id="automatic"><p>Ubuntu 24.04 · x86_64. Debian 12 пока не проверен. Узел проверит подпись комплекта, загрузит '+(metered?'sing-box 1.14.13 и Hysteria 2.14.2, проверит SHA-256 обоих файлов. Откройте только '+(x.wire==='anytls'?'TCP ':'UDP ')+x.port+' для клиентов. Второй процесс доступен лишь на этом сервере.':x.wire==='hy2'?'Hysteria 2.14.2 из apernet/hysteria и сверит размер и SHA-256. Разрешите UDP на порту '+x.port+' в правилах вашего VPS.':'Xray из XTLS/Xray-core и сверит хеши архива и бинарника.')+'</p><p>'+(x.reality?'Подготовьте на узле файл /root/reality.json из шага создания профиля.':'Используются локальные сертификаты Let’s Encrypt. Если они не найдены, укажите пути в терминале.')+'</p><p>Сверьте адрес панели перед запуском. Повторите команду после замены токена.</p></div>'+
  '<div id="expert" class="form-grid"><p class="full">Запускайте из проверенной копии исходников. Сверьте SHA-256 файла '+core+'.</p>'+line('Путь к '+core,'binary')+(metered?line('Путь к Hysteria 2.14.2','meter'):'')+line('Версия '+core+' · X.Y.Z','version')+line('SHA-256 бинарника','sha')+(x.reality?line('Профиль REALITY','reality'):line('Цепочка сертификатов','cert')+line('Путь к приватному ключу','key'))+'</div><p id="check" role="status"></p><pre id="command" hidden></pre><button id="copy-command" type="button" class="btn primary" disabled>Копировать команду</button><p>Токен вводится только в скрытом запросе установщика. При утрате замените его через «Управление». DNS и firewall настройте самостоятельно.</p></section>'+
  '<section><b>03 / Состояние агента</b><p>'+status(x.status)+' · '+esc(nodeRuntime(x))+' · '+core+' '+esc(x.binary||'версия неизвестна')+'</p><p>Последний сигнал · '+(x.heartbeat?time(x.heartbeat):'нет')+'<br>Подписок · '+(x.eligible??'—')+'<br>Ревизия агента · '+esc(x.revision?.slice(0,12)||'нет')+'<br>Ревизия панели · '+esc(x.expected?.slice(0,12)||'нет')+'</p><p class="'+(x.error?'error':'hint')+'">'+esc(x.error||fallback)+'</p><pre>sudo systemctl status hramnode --no-pager</pre>'+button('Проверить статус','probe:nodes:'+id,'primary')+'</section></div>')
  const box=document.querySelector('#join'),copy=box.querySelector('#copy-command'),pre=box.querySelector('#command')
@@ -195,13 +207,15 @@ function wizard(id){
   const keys=auto?(d.ca?['ca']:[]):['binary',...(metered?['meter']:[]),...(x.reality?['reality']:['cert','key']),...(d.ca?['ca']:[])]
   const valid=/^https:\/\/[a-zA-Z0-9.-]+(:[0-9]{1,5})?$/.test(d.panel)&&(()=>{try{return new URL(d.panel).port!=='0'}catch{return false}})()
   let err=''
-  if(!valid)err='Укажите HTTPS-адрес без пути.'
+  if(!S.panel_origin)err='Панель доступна только по SSH. Настройте HTTPS по инструкции в разделе «Сеть».'
+  else if(valid&&d.panel!==S.panel_origin)err='Адрес не совпадает с HTTPS origin панели.'
+  else if(!valid)err='Укажите HTTPS-адрес без пути.'
   else if(d.kind==='local'&&[4183,Number(new URL(d.panel).port||443)].includes(Number(x.port)))err='Выберите свободный порт узла, отличный от панели и HTTPS.'
   else if(keys.some(k=>!/^\/[a-zA-Z0-9._/-]+$/.test(d[k])||d[k].split('/').includes('..')))err='Нужны абсолютные пути без пробелов и переходов вверх.'
   else if(!auto&&!/^\d+\.\d+\.\d+$/.test(d.version))err='Введите версию ядра.'
   else if(!auto&&!/^[\da-f]{64}$/i.test(d.sha))err='Нужны 64 знака SHA-256.'
   else if(!/^[a-f0-9-]{36}$/.test(id)||auto&&!/^[a-f0-9]{64}$/.test(S.join_sha||''))err='Проверенный пакет недоступен.'
-  box.querySelector('#check').textContent=err||'Формат проверен. Команду запускайте в интерактивном SSH-терминале.'
+  box.querySelector('#check').textContent=err||'Адрес совпадает с настройками. Запустите в SSH. До ввода токена установщик проверит TLS и ответ панели.'
   copy.disabled=pre.hidden=!!err
   pre.textContent=err?'':auto?joinCommand(d.panel,id,d.ca,S.join_sha):'sudo /usr/bin/python3 -EBs node_setup.py install --panel '+d.panel+' --id '+id+' --version '+d.version+' --sha256 '+d.sha+keys.map(k=>' --'+k+' '+d[k]).join('')
  }
@@ -299,7 +313,7 @@ if(entity==='nodes'){
  selectField('Протокол и профиль','wire',Object.keys(wires).map(id=>({id,name:wireLabel({wire:id})})),x.wire||'tcp')+
  '<p id="wire-help" class="hint full"></p>'+field('Группа · пусто для всех','scope',x.scope||'','text',false)+
  '<div class="field full node-guide" id="reality-inputs"><p>Укажите SNI своего TLS-сервера с ALPN h2. На узле создайте /root/reality.json. Перенесите только публичные pub и sid.</p>'+
- (S.join_sha?'<label class="field">HTTPS панели для подготовки<input id="gen-host" value="'+esc(S.settings.public_url||location.origin)+'"></label><label class="field">Локальный CA панели · при необходимости<input id="gen-ca"></label><pre id="gen-cmd"></pre><button type="button" id="gen-copy" class="btn" disabled>Копировать команду подготовки</button>':'<p>Из каталога исходников на узле, заменив target.example.org своим SNI</p><pre>sudo /usr/bin/python3 -EBs node_setup.py generate /root/reality.json target.example.org</pre>')+
+ (S.join_sha?'<label class="field">HTTPS панели для подготовки<input id="gen-host" value="'+esc(S.panel_origin||'')+'"></label><label class="field">Локальный CA панели · при необходимости<input id="gen-ca"></label><pre id="gen-cmd"></pre><button type="button" id="gen-copy" class="btn" disabled>Копировать команду подготовки</button>':'<p>Из каталога исходников на узле, заменив target.example.org своим SNI</p><pre>sudo /usr/bin/python3 -EBs node_setup.py generate /root/reality.json target.example.org</pre>')+
  field('SNI','sni',x.profile?.sni)+field('Публичный ключ · pub','pub',x.profile?.pub)+field('Short ID · sid','sid',x.profile?.sid)+'</div>'+
  checkbox('Узел включён','enabled',x.enabled??true)+'<p class="hint field full">Ключи и сертификаты остаются на узле. Изменение адреса, порта или профиля требует повторной настройки агента.</p>'
 }
@@ -326,8 +340,8 @@ if(f.elements.transport){
   const out=f.querySelector('#gen-cmd')
   const update=()=>{
    const host=f.querySelector('#gen-host').value.trim(),ca=f.querySelector('#gen-ca').value.trim(),sni=f.elements.sni.value.trim()
-   gen.disabled=!/^https:\/\/[a-zA-Z0-9.-]+(:[0-9]{1,5})?$/.test(host)||!(/^[a-z0-9][a-z0-9.-]{0,250}\.[a-z]{2,63}$/.test(sni))||sni.includes('..')||!!ca&&(!/^\/[a-zA-Z0-9._/-]+$/.test(ca)||ca.split('/').includes('..'))||!/^[a-f0-9]{64}$/.test(S.join_sha)
-   out.textContent=gen.disabled?'Проверьте HTTPS-адрес, путь CA и SNI.':joinCommand(host,sni,ca,S.join_sha,true)
+   gen.disabled=!S.panel_origin||host!==S.panel_origin||!/^https:\/\/[a-zA-Z0-9.-]+(:[0-9]{1,5})?$/.test(host)||!(/^[a-z0-9][a-z0-9.-]{0,250}\.[a-z]{2,63}$/.test(sni))||sni.includes('..')||!!ca&&(!/^\/[a-zA-Z0-9._/-]+$/.test(ca)||ca.split('/').includes('..'))||!/^[a-f0-9]{64}$/.test(S.join_sha)
+   out.textContent=!S.panel_origin?'Сначала настройте HTTPS в разделе «Сеть».':gen.disabled?'Проверьте HTTPS-адрес, путь CA и SNI.':joinCommand(host,sni,ca,S.join_sha,true)
   }
   f.addEventListener('input',update);update()
   gen.onclick=async()=>{try{await navigator.clipboard.writeText(out.textContent);notify('Команда скопирована')}catch{notify('Выделите команду и скопируйте вручную')}}
