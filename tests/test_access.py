@@ -11,6 +11,41 @@ class Access(unittest.TestCase):
     plan=integration.Integration.plan
     customer=integration.Integration.customer
     node=integration.Integration.node
+    def test_openapi(self):
+        path='/api/openapi.json'
+        self.req(path,expect=401)
+        self.login()
+        doc=self.req(path)
+        self.assertEqual(doc['openapi'],'3.1.0')
+        for name in ('customers','plans','finance','queue','stats','nodes'):
+            for prefix in ('/api/','/api/export/'):
+                url=prefix+name
+                schema=doc['paths'][url]['get']['responses']['200']['content']['application/json']['schema']
+                self.assertIsInstance(self.req(url),list if schema['type']=='array' else dict)
+        for private in ('/api/access','/api/settings','/api/billing','/api/node/'):
+            self.assertNotIn(private,json.dumps(doc))
+        self.assertEqual(doc['paths']['/api/nodes']['post']['x-scopes'],['nodes.write','nodes.secret'])
+        self.assertEqual(doc['paths']['/api/customers/{id}/rotate']['post']['x-scopes'],['customers.write','customers.secret'])
+        self.assertEqual(doc['paths']['/api/export/queue']['get']['x-scopes'],['customers.read','export'])
+        w=self.key('plans.read','plans.write')
+        plan={'name':'Synthetic','days':30,'price':1234}
+        route='/api/plans'
+        self.assertEqual(set(doc['paths'][route]['post']['requestBody']['content']['application/json']['schema']['required']),set(plan))
+        created=self.req(route,plan,headers=w)
+        self.assertEqual(set(created),{'id'})
+        self.req(route+'/'+created['id']+'/delete',{},headers=w)
+        a=self.change('issue',label='docs',days=1,scopes=['customers.read'])
+        h={'Authorization':'Bearer '+a['token']}
+        data=self.req(path,headers=h)
+        self.assertEqual(set(data['paths']),{path,'/api/state','/api/customers','/api/queue'})
+        self.assertNotIn(a['token'],str(data))
+        for url,ops in data['paths'].items():
+            self.assertEqual(set(ops),{'get'})
+            self.req(url,headers=h)
+        self.req('/api/nodes',headers=h,expect=403)
+        self.change('revoke',id=a['id'])
+        self.req(path,headers=h,expect=401)
+
     def switch(self):
         self.client=urllib.request.build_opener(urllib.request.HTTPCookieProcessor(http.cookiejar.CookieJar()))
     def change(self,op,expect=200,**kw):

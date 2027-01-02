@@ -477,6 +477,8 @@ class HTTP(http.server.BaseHTTPRequestHandler):
         try:return self.protected(method,path,s,p)
         finally:access.current.reset(marker)
     def protected(self,method,path,s,p):
+        if method=='GET' and path=='/api/openapi.json':
+            return self.respond(200,access.openapi(p,VERSION))
         if (path=='/api/session' and method=='GET') or (path=='/api/activity' and method=='POST'):
             if p.role=='api':raise access.Forbidden()
             if method=='POST':self.body()

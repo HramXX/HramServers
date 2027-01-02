@@ -180,3 +180,75 @@ def manage(c,p,b,audit,password_hash):
         audit(c,'API · '+op,label+' #'+ident)
         return dict(id=ident,token=raw) if op!='revoke' else {}
     raise ValueError('Неизвестная операция')
+
+def openapi(p,version):
+    """Bearer integration routes only. Never include live records or credentials."""
+    paths={}
+    text={'type':'string'}
+    ident=dict(text,format='uuid')
+    number={'type':'integer'}
+    boolean={'type':'boolean'}
+    days=dict(number,minimum=1,maximum=3650)
+    amount=dict(number,minimum=1,maximum=100000000,description='Копейки')
+    def obj(**props):return dict(type='object',properties=props)
+    def many(item):return dict(type='array',items=item)
+    def response(title,schema):return dict(description=title,content={'application/json':dict(schema=schema)})
+    def route(path,title,rights='',result=None,body=None,required=''):
+        scopes=rights.split()
+        if not set(scopes)<=p.scopes:return
+        method='get' if body is None else 'post'
+        responses={'200':response('Успех',result or obj())}
+        errors={401:'Недействительный, отозванный или просроченный токен',403:'Недостаточно прав'}
+        if body is not None:errors.update({400:'Ошибка данных',409:'Конфликт состояния'})
+        if path.endswith('/subscription'):errors[404]='Клиент не найден'
+        for code,msg in errors.items():responses[str(code)]=response(msg,obj(error=text))
+        op=dict(summary=title,responses=responses)
+        op['x-scopes']=scopes
+        if '{id}' in path:op['parameters']=[{'name':'id','in':'path','required':True,'schema':ident}]
+        if body is not None:
+            schema=body if 'oneOf' in body else obj(**body)
+            if required:schema['required']=required.split()
+            op['requestBody']=dict(required=True,content={'application/json':dict(schema=schema)})
+        paths.setdefault('/api/'+path,{})[method]=op
+    route('openapi.json','Спецификация для текущих прав',result=obj(openapi=text,info=obj(),paths=obj()))
+    route('state','Сводка с учётом прав',result=obj(version=text,me=obj(role=text,scopes=many(text))))
+    stats=many(obj(id=ident,up=number,down=number))
+    sections={
+        'customers':('Клиенты',many(obj(id=ident,name=text,expires=number,quota=number,team=text))),
+        'plans':('Тарифы',many(obj(id=ident,name=text,days=days,price=number))),
+        'nodes':('Узлы',many(obj(id=ident,name=text,host=text,port=number,wire=text))),
+        'queue':('Истекшие и истекающие за 7 дней',many(obj(id=ident,name=text,expires=number,handled={"type":["integer","null"]}))),
+        'stats':('Байты по доступным разделам',obj(customers=stats,nodes=stats)),
+        'finance':('Платежи и счета',obj(ledger=many(obj(id=ident,amount=amount)),invoices=many(obj(id=ident,state=text,amount=amount))))}
+    for area,(title,result) in sections.items():
+        rights=('customers' if area=='queue' else area)+'.read'
+        route(area,title,rights,result)
+        route('export/'+area,'Экспорт JSON · '+title,rights+' export',result)
+    route('customers/{id}/subscription','Секретные ссылки','customers.secret',obj(url=text,portal=text))
+    customer=dict(name=text,expires=dict(number,minimum=0,maximum=4102444800),enabled=boolean,email=text,team=text,quota=dict(number,minimum=0,maximum=10**15),note=text)
+    if 'plans.read' in p.scopes:customer['plan']=dict(text,description='Требуется plans.read. Пустая строка снимает тариф.')
+    node=dict(name=text,region=text,host=text,port=dict(number,minimum=1,maximum=65535),enabled=boolean,scope=text,
+              transport=dict(text,enum=['tls','reality','aead'],description='SS2022 только aead, Trojan только reality. Для reality обязательны sni, pub и sid.'),
+              wire=dict(text,enum='tcp vision grpc xhttp trojan vmess hy2 tuic anytls ss2022'.split()),sni=text,pub=text,sid=text)
+    plan=dict(name=text,days=days,price=dict(amount,minimum=0),description=text)
+    token=obj(id=ident,token=text)
+    for area,fields,req,actions in [('customers',customer,'name expires enabled','renew toggle rotate delete'),('nodes',node,'name region host port enabled','toggle rotate delete'),('plans',plan,'name days price','delete')]:
+        write=area+'.write'
+        rights=write+(' nodes.secret' if area=='nodes' else '')
+        create=dict(fields,sponsor=ident) if area=='customers' else fields
+        route(area,'Создать · '+area,rights,token if area=='nodes' else obj(id=ident),create,req)
+        route(area+'/{id}','Изменить · '+area,rights,obj(id=ident),fields,req)
+        for action in actions.split():
+            scope=write+(' '+area+'.secret' if action=='rotate' else '')
+            label=dict(renew='Продлить',toggle='Переключить доступ',rotate='Заменить ключи',delete='Удалить')[action]
+            route(area+'/{id}/'+action,label,scope,token if area=='nodes' and action=='rotate' else obj(),
+                  dict(days=days) if action=='renew' else {},'days' if action=='renew' else '')
+    route('ledger','Записать платёж','finance.write',obj(id=ident),dict(customer=ident,amount=amount,note=text),'customer amount')
+    route('invoices','Создать или закрыть тестовый счёт','finance.write',obj(id=ident,state=text),
+          dict(oneOf=[dict(obj(customer=ident,amount=amount),required=['customer','amount']),dict(obj(id=ident,state=dict(text,enum=['cancelled','test_paid'])),required=['id','state'])]))
+    route('reminders','Отметка в очереди','customers.write',obj(),dict(id=ident,expires=number,expired=boolean,done=boolean),'id expires expired done')
+    route('batch','Массовая операция','customers.write',obj(count=number),
+          dict(ids=dict(many(ident),minItems=1,maxItems=300,uniqueItems=True),op=dict(text,enum=['pause','resume','renew','team']),days=dict(days,description='Для renew'),team=dict(text,description='Для team')),'ids op')
+    return dict(openapi='3.1.0',info=dict(title='HramServers API',version=version,
+        description='Authorization: Bearer <TOKEN>. Нужны все x-scopes. POST принимает JSON до 65536 байт, для пустого тела отправляйте {}. Время в секундах Unix. 429 относится к частым попыткам входа, не к Bearer API.'),
+        components=dict(securitySchemes=dict(bearer=dict(type='http',scheme='bearer'))),security=[dict(bearer=[])],paths=paths)

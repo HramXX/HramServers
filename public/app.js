@@ -245,7 +245,7 @@ function accessScreen(){
  const people=staff.map(u=>'<article class="access-row"><div><strong>'+esc(u.login)+'</strong><small>'+roleLabels[u.role]+' · '+(u.enabled?'Включён':'Отключён')+'</small>'+permissions(u.scopes)+'</div><div class="actions">'+button('Права','acl:edit:'+u.uid)+button('Завершить сессии','acl:signout:'+u.uid)+button(u.enabled?'Отключить':'Включить','acl:'+(u.enabled?'disable':'enable')+':'+u.uid)+button('Удалить','acl:remove:'+u.uid,'danger')+'</div></article>').join('')
  const tokens=keys.map(x=>'<article class="access-row"><div><strong>'+esc(x.label)+'</strong><small>'+esc(x.id.slice(0,8))+' · '+(x.revoked?'Отозван':x.expires<=S.time?'Истёк':'До '+time(x.expires))+'</small>'+permissions(x.scopes)+'</div><div class="actions">'+(!x.revoked&&x.expires>S.time?button('Заменить','acl:rotate:'+x.id)+button('Отозвать','acl:revoke:'+x.id,'danger'):'')+'</div></article>').join('')
  const active=sessions.map(x=>'<div class="access-row"><div><strong>'+esc(x.login)+'</strong><small>Вход · '+time(x.created)+' · '+esc(x.id.slice(0,8))+'</small><small>Активность · '+time(x.seen)+' · до '+time(Math.min(x.seen+1800,x.expires))+'</small></div>'+(x.id===S.me.session?'<span class="badge green">Текущая</span>':button('Завершить','acl:revoke_session:'+x.id))+'</div>').join('')
- return head('Команда и доступ','Владелец · '+S.me.login,button('Обновить','refresh'))+
+ return head('Команда и доступ','Владелец · '+S.me.login,'<button type="button" class="btn" id="open-api">API</button>'+button('Обновить','refresh'))+
  block('Сотрудники','Смена прав или пароля завершает все сессии сотрудника.',people||empty('Управлять панелью пока можете только вы.'),button('Добавить сотрудника','acl:add','primary','plus'))+
  block('API-токены','Срок до 90 дней. Значение показывается один раз.',tokens||empty('Активных интеграций пока нет.'),button('Выпустить токен','acl:issue','primary','plus'))+
  block('Сессии','До 3 на аккаунт · 30 минут бездействия · максимум 12 часов',active||empty('Активных сессий нет'))
@@ -412,3 +412,19 @@ function cabinetAction(op,customer){
  secretValue=r.code
  },'Подтвердить')
 }
+document.addEventListener('click',async event=>{
+ if(!event.target.closest('#open-api'))return
+ showWindow('API','<div id="api-doc" class="node-guide">Загрузка…</div>')
+ const box=document.querySelector('#api-doc')
+ try{
+  const doc=await api('/api/openapi.json')
+  if(!box.isConnected||!dlg.open)return
+  const rows=Object.entries(doc.paths).flatMap(([url,methods])=>Object.entries(methods).map(([verb,op])=>{
+   const input=op.requestBody?.content['application/json'].schema
+   const output=op.responses['200'].content['application/json'].schema
+   return '<details class="access-guide"><summary><span>'+verb.toUpperCase()+' '+esc(url)+'</span><strong>'+esc(op.summary)+'</strong></summary><section><b>'+esc(op['x-scopes'].join(' + ')||'Любой активный токен')+'</b>'+(op.parameters?'id · UUID':'')+(input?'<b>Запрос JSON</b><pre>'+esc(JSON.stringify(input,null,2))+'</pre>':'')+'<b>Ответ 200</b><pre>'+esc(JSON.stringify(output,null,2))+'</pre><p>'+Object.entries(op.responses).slice(1).map(([code,v])=>code+' · '+esc(v.description)).join(' · ')+'</p></section></details>'
+  }))
+  box.innerHTML='<p>'+esc(doc.info.description)+'</p><pre>GET /api/customers HTTP/1.1\nHost: panel.example.invalid\nAuthorization: Bearer &lt;TOKEN&gt;</pre><a class="btn" href="/api/openapi.json" download="openapi.json">Скачать OpenAPI JSON</a><input type="search" aria-label="Поиск маршрута" placeholder="Метод, путь или право">'+rows.join('')
+  box.querySelector('input').oninput=e=>box.querySelectorAll('details').forEach(d=>d.hidden=!d.textContent.toLowerCase().includes(e.target.value.trim().toLowerCase()))
+ }catch{box.textContent='Не удалось загрузить документацию. Проверьте права и откройте API заново.'}
+})
