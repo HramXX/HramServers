@@ -31,6 +31,8 @@ CREATE TABLE IF NOT EXISTS nodes(id TEXT PRIMARY KEY,name TEXT NOT NULL,region T
 CREATE TABLE IF NOT EXISTS ledger(id TEXT PRIMARY KEY,customer TEXT REFERENCES customers(id) ON DELETE SET NULL,customer_name TEXT NOT NULL,amount INTEGER NOT NULL,note TEXT NOT NULL,created INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS audit(id INTEGER PRIMARY KEY AUTOINCREMENT, action TEXT NOT NULL, description TEXT NOT NULL, created INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS settings(key TEXT PRIMARY KEY,value TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS hourly(hour INTEGER,node TEXT,customer TEXT,up INTEGER NOT NULL,down INTEGER NOT NULL,PRIMARY KEY(hour,node,customer)) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS history_start(id INTEGER PRIMARY KEY CHECK(id=1),stamp INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS traffic(node TEXT NOT NULL,run TEXT NOT NULL,customer TEXT NOT NULL,up INTEGER NOT NULL,down INTEGER NOT NULL,PRIMARY KEY(node,run,customer));
 """
 def now(): return int(time.time())
@@ -322,6 +324,7 @@ class Store:
             return dict(name=a['name'],expires=a['expires'],links=links,targets=targets,quota=a['quota'],used=used,invite=a['id'])
     def node_sync(self,ident,t,b=None):
         with self.db() as c:
+            if b is not None and not c.in_transaction:c.execute('BEGIN IMMEDIATE')
             n=c.execute('SELECT * FROM nodes WHERE id=?',(ident,)).fetchone()
             if not n or not hmac.compare_digest(n['token_hash'],digest(t)):return None
             if b is not None:
@@ -339,10 +342,20 @@ class Store:
                 c.execute('INSERT OR REPLACE INTO diagnostics VALUES(?,?,?)',(ident,runtime,binary))
                 samples=b.get('traffic',[])
                 if not isinstance(samples,list) or len(samples)>300:raise ValueError('Некорректная статистика')
+                stamp=now()
+                hour=stamp//3600*3600
+                c.execute('DELETE FROM hourly WHERE hour<?',(stamp//86400*86400-89*86400,))
                 for item in samples:
                     customer=str(uuid.UUID(item['customer'])); run=str(uuid.UUID(item['run']))
                     if not c.execute('SELECT id FROM customers WHERE id=?',(customer,)).fetchone():continue
                     up=integer(item['up'],0,10**15);down=integer(item['down'],0,10**15)
+                    old=c.execute('SELECT up,down FROM traffic WHERE node=? AND run=? AND customer=?',(ident,run,customer)).fetchone()
+                    if old and up<=old[0] and down<=old[1] and (up,down)!=tuple(old):continue
+                    du,dd=(max(0,up-old[0]),max(0,down-old[1])) if old else (up,down)
+                    c.execute('INSERT OR IGNORE INTO history_start VALUES(1,?)',(stamp,))
+                    c.execute("""INSERT INTO hourly VALUES(?,?,?,?,?) ON CONFLICT(hour,node,customer)
+                                 DO UPDATE SET up=up+excluded.up,down=down+excluded.down
+                                 WHERE excluded.up>0 OR excluded.down>0""",(hour,ident,customer,du,dd))
                     c.execute('INSERT INTO traffic VALUES(?,?,?,?,?) ON CONFLICT(node,run,customer) DO UPDATE SET up=MAX(up,excluded.up),down=MAX(down,excluded.down)',(ident,run,customer,up,down))
                 return {}
             return self.configuration(c,n)
@@ -551,6 +564,31 @@ class HTTP(http.server.BaseHTTPRequestHandler):
                 with s.db() as c:data['access']=access.directory(c,p)
                 data['updates']=update_status()
             return self.respond(200,dict(data,version=VERSION))
+        if method=='GET' and path in ('/api/history','/api/export/history'):
+            access.guard(p,'stats.read')
+            if not p.scopes.intersection({'customers.read','nodes.read'}):raise access.Forbidden()
+            if path=='/api/export/history':access.guard(p,'export')
+            pairs=urllib.parse.parse_qsl(urllib.parse.urlsplit(self.path).query,keep_blank_values=True,strict_parsing=True,max_num_fields=3)
+            args=dict(pairs)
+            period=args.pop('period',None)
+            if len(pairs)!=len(args)+1 or period not in ('24h','7d','30d','90d') or set(args)-{'customer','node'}:
+                raise ValueError('Выберите период 24h, 7d, 30d или 90d')
+            step=3600 if period=='24h' else 86400
+            end=now()
+            start=end//step*step-(int(period[:-1])-1)*step
+            sql='SELECT hour/?*? AS time,sum(up) AS up,sum(down) AS down FROM hourly WHERE hour BETWEEN ? AND ?'
+            params=[step,step,start,end]
+            for field,value in args.items():
+                access.guard(p,field+'s.read')
+                if str(uuid.UUID(value))!=value:raise ValueError('Некорректный ID')
+                sql+=' AND '+field+'=?'
+                params.append(value)
+            with s.db() as c:
+                rows=[dict(x) for x in c.execute(sql+' GROUP BY 1 ORDER BY 1',params)]
+                first=c.execute('SELECT stamp FROM history_start').fetchone()
+            result=dict(start=start,end=end,step=step,first=first[0] if first else None,rows=rows,
+                        up=sum(x['up'] for x in rows),down=sum(x['down'] for x in rows))
+            return self.respond(200,result)
         section=re.fullmatch('/api/(export/)?(customers|nodes|plans|finance|stats|queue)',path)
         if method=='GET' and section:
             name=section[2]

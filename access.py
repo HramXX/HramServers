@@ -216,6 +216,16 @@ def openapi(p,version):
     route('openapi.json','Спецификация для текущих прав',result=obj(openapi=text,info=obj(),paths=obj()))
     route('state','Сводка с учётом прав',result=obj(version=text,me=obj(role=text,scopes=many(text))))
     stats=many(obj(id=ident,up=number,down=number))
+    dimensions=[k for k in ('customer','node') if k+'s.read' in p.scopes]
+    for name in ('history','export/history'):
+        if not dimensions:continue
+        route(name,'История трафика UTC · время получения отчёта','stats.read'+(' export' if '/' in name else ''),
+              obj(start=number,end=number,step=number,first={'type':['integer','null']},up=number,down=number,rows=many(obj(time=number,up=number,down=number))))
+        if '/api/'+name not in paths:continue
+        op=paths['/api/'+name]['get']
+        op['description']='Дополнительно требуется customers.read или nodes.read. Фильтр требует чтения соответствующего раздела. Время Unix в секундах, объём в байтах. first — первый образец панели. Пропуски не означают нулевой расход.'
+        op['parameters']=[{'name':'period','in':'query','required':True,'schema':dict(type='string',enum=['24h','7d','30d','90d'])}]+[{'name':k,'in':'query','schema':ident} for k in dimensions]
+        op['responses']['400']=response('Недопустимый период или фильтр',obj(error=text))
     sections={
         'customers':('Клиенты',many(obj(id=ident,name=text,expires=number,quota=number,team=text))),
         'plans':('Тарифы',many(obj(id=ident,name=text,days=days,price=number))),

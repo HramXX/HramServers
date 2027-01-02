@@ -75,6 +75,68 @@ class Integration(unittest.TestCase):
     def plan(self):return self.req('/api/plans',{'name':'Plus','days':30,'price':29900,'description':'Test'})['id']
     def customer(self,p):return self.req('/api/customers',{'name':'Alice <script>','email':'','plan':p,'expires':server.now()+4000,'enabled':True,'note':'test'})['id']
     def node(self):return self.req('/api/nodes',{'name':'North','region':'Test','host':'test.example.invalid','port':8443,'enabled':True})
+    def test_history(self):
+        from unittest.mock import patch
+        from concurrent.futures import ThreadPoolExecutor
+        self.login();cid=self.customer(self.plan());n=self.node()
+        path='/api/node/'+n['id']+'/report'
+        run=server.uid()
+        def sample(u,d,r=run):return dict(customer=cid,run=r,up=u,down=d)
+        def send(*items,status=200):
+            self.req(path,dict(traffic=list(items)),status,headers={'Authorization':'Bearer '+n['token']})
+        def hist(period='24h'):return self.req('/api/history?period='+period)
+        # Pre-upgrade watermark
+        with self.store.db() as c:c.execute('INSERT INTO traffic VALUES(?,?,?,?,?)',(n['id'],run,cid,100,200))
+        self.http.store=server.Store(self.store.path)
+        self.assertEqual(hist()['rows'],[])
+        day=server.now()//86400*86400
+        with patch.object(server,'now',return_value=day-1) as clock:
+            send(sample(111,210),sample(111,210))
+            send(sample(119,205))
+            send(sample(120,230),sample(-1,1),status=400)
+            self.assertEqual(hist()['rows'],[dict(time=day-3600,up=19,down=10)])
+            clock.return_value=day
+            self.req('/api/customers/'+cid+'/rotate',{})
+            new=self.req('/api/nodes/'+n['id']+'/rotate',{})
+            send(sample(500,600),status=401);n.update(new)
+            self.http.store=server.Store(self.store.path)
+            with ThreadPoolExecutor(4) as pool:list(pool.map(lambda i:send(sample(120+i,220-i)),range(4)))
+            send(sample(1,2,server.uid()))
+            self.assertEqual(hist('7d')['rows'][-1],dict(time=day,up=5,down=12))
+            self.assertEqual(hist('30d')['up'],24)
+            self.assertEqual(self.req('/api/stats')['customers'][0]['down'],222)
+            clock.return_value+=3600
+            send(sample(0,0,server.uid()))
+            self.assertEqual(hist()['rows'][-1],dict(time=day+3600,up=0,down=0))
+            clock.return_value=day+89*86400
+            self.assertEqual(len(hist('90d')['rows']),1)
+            self.assertEqual(hist()['rows'],[])
+            clock.return_value+=86400
+            send()
+            self.assertEqual(hist('90d')['rows'],[])
+            with self.store.db() as c:self.assertEqual(c.execute('SELECT count(*) FROM hourly').fetchone()[0],0)
+
+    def test_history_permissions(self):
+        self.login();cid=self.customer(self.plan());n=self.node()
+        self.store.node_sync(n['id'],n['token'],dict(traffic=[dict(customer=cid,run=server.uid(),up=3,down=9)]))
+        def key(*scopes):
+            k=self.req('/api/access',dict(op='issue',label='hist',days=1,scopes=list(scopes)))
+            return {'Authorization':'Bearer '+k['token']}
+        url='/api/history?period=24h'
+        for suffix in ['&period=7d','&extra=1','&node=x','0']:self.req(url+suffix,expect=400)
+        self.req(url,headers=key('customers.read'),expect=403)
+        h=key('stats.read','customers.read')
+        self.req(url+'&node='+n['id'],headers=h,expect=403)
+        self.req('/api/export/history?period=24h',headers=h,expect=403)
+        self.assertEqual(self.req(url+'&customer='+cid,headers=h)['down'],9)
+        self.assertEqual(self.req(url+'&customer='+server.uid(),headers=h)['rows'],[])
+        doc=self.req('/api/openapi.json',headers=h)['paths']
+        self.assertNotIn('/api/export/history',doc)
+        self.assertEqual([x['name'] for x in doc['/api/history']['get']['parameters']],['period','customer'])
+        h=key('stats.read','nodes.read','export')
+        self.req(url+'&customer='+cid,headers=h,expect=403)
+        self.assertEqual(self.req('/api/export/history?period=24h&node='+n['id'],headers=h)['up'],3)
+
     def test_previous_agent(self):
         self.login()
         n=self.node()

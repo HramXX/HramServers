@@ -13,6 +13,29 @@ assert.match(await (await ctx.request.get(base+'/LICENSE')).text(),/GNU AFFERO/)
 
 await page.locator('[name=login]').fill('qa');await page.locator('[name=password]').fill('wrong');await page.getByRole('button',{name:'Войти'}).click();await page.getByText('Неверные данные входа').waitFor();await shot('login-error');
 await page.locator('[name=password]').fill(process.env.GRID_PASSWORD);await page.getByRole('button',{name:'Войти'}).click();await page.getByRole('heading',{name:'Операционный центр'}).waitFor();await shot('dashboard');
+async function checkHistory(prefix){
+ await page.locator('#traffic-open').click()
+ const data=page.locator('#traffic-data')
+ await data.locator('svg').waitFor()
+ for(const [k,v] of [['period','90d'],['customer',process.env.HIST_USER],['node',process.env.HIST_NODE]]){
+  await page.locator('.traffic-filters select[name='+k+']').selectOption(v)
+  await data.locator('svg').waitFor()
+ }
+ assert.equal(await data.locator('.traffic-rows .traffic-row').count(),90)
+ assert.match(await data.locator('.traffic-sum').innerText(),/321[\s\S]+654/)
+ assert(await data.locator('svg').evaluate(el=>el.clientHeight>=90&&el.clientWidth>250))
+ await shot(prefix+'traffic-history')
+ const download=page.waitForEvent('download')
+ await data.locator('a').click()
+ const file=await download
+ assert.equal(JSON.parse(require('node:fs').readFileSync(await file.path(),'utf8')).down,654)
+ const other=await page.locator('.traffic-filters select[name=node]').evaluate(s=>[...s.options].find(o=>o.value&&o.value!==s.value).value)
+ await page.locator('.traffic-filters select[name=node]').selectOption(other)
+ await data.getByText(/Нет отчётов/).waitFor()
+ await page.keyboard.press('Escape')
+}
+await checkHistory('desktop-')
+
 await page.getByRole('button',{name:'Клиенты',exact:true}).click();await page.getByRole('heading',{name:'Подписчики'}).waitFor();await shot('customers')
 await page.locator('select[data-list=customers]').selectOption('-name')
 assert.equal(await page.locator('#rows tbody tr strong').first().innerText(),'QA 11')
@@ -303,7 +326,7 @@ for(const tab of ['Клиенты','Сеть','Тарифы','Финансы','�
  await shot('mobile-'+await page.locator('.rail [aria-current=page]').getAttribute('data-action').then(a=>a.split(':')[1]))
  assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),tab)
 }
-await page.getByRole('button',{name:'Обзор',exact:true}).click();await page.getByRole('heading',{name:'Операционный центр'}).waitFor();await shot('mobile');assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));await page.getByRole('button',{name:'Новый клиент'}).click();await shot('mobile-dialog');await page.locator('dialog .window-footer [data-action=close]').click();
+await page.getByRole('button',{name:'Обзор',exact:true}).click();await page.getByRole('heading',{name:'Операционный центр'}).waitFor();await shot('mobile');await checkHistory('mobile-');assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));await page.getByRole('button',{name:'Новый клиент'}).click();await shot('mobile-dialog');await page.locator('dialog .window-footer [data-action=close]').click();
 {
  const btn=name=>page.getByRole('button',{name,exact:true})
  const logout=async()=>{await btn('Выход').click();await page.getByRole('heading',{name:'Вход в панель'}).waitFor()}

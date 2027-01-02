@@ -11,6 +11,7 @@ with tempfile.TemporaryDirectory() as d:
     key=Path(d)/'mock.key';key.write_bytes(secrets.token_bytes(32));key.chmod(0o600)
     s=server.Store(Path(d)/'qa.db',key.read_bytes())
     s.init('qa',password)
+    reports=[]
     def populate():
         for name,days,price,desc in [('Start',30,19900,'Базовая подписка'),('Plus',90,49900,'Три месяца'),('Year',365,149900,'Годовой доступ')]:
             s.change('plans',None,dict(name=name,days=days,price=price,description=desc))
@@ -28,6 +29,7 @@ with tempfile.TemporaryDirectory() as d:
         s.change('nodes',None,dict(name='Secure 01',host='existing-ss.example.invalid',port=8443,region='QA',enabled=True,wire='ss2022',transport='aead'))
         pq=s.change('nodes',None,dict(name='PQ lab',host='existing-pq.example.invalid',port=8443,region='QA',enabled=True,wire='pq',transport='tls'))
         # Synthetic public field only. Actual key generation and TLS traffic are in pq_loopback.
+        reports.append((pq,u['id']))
         s.node_sync(pq['id'],pq['token'],dict(binary='26.12.31',runtime='idle',pq=secrets.token_urlsafe(1184)))
         # Leave the node offline so the empty online filter is deterministic.
         with s.db() as c:c.execute('UPDATE nodes SET heartbeat=0 WHERE id=?',(pq['id'],))
@@ -44,5 +46,11 @@ with tempfile.TemporaryDirectory() as d:
             if proc.poll()!=None:raise RuntimeError('server exited')
             try:urllib.request.urlopen(url).close();break
             except OSError:time.sleep(.15)
-        subprocess.run(['node','tests/browser.cjs'],env=dict(os.environ,GRID_URL=url,GRID_PASSWORD=password),check=True,timeout=180)
+        import json
+        pq,cid=reports[0]
+        payload=dict(traffic=[dict(customer=cid,run=server.uid(),up=321,down=654)])
+        with urllib.request.urlopen(urllib.request.Request(url+'/api/node/'+pq['id']+'/report',data=json.dumps(payload).encode(),headers={'Authorization':'Bearer '+pq['token'],'Content-Type':'application/json'})) as response:
+            assert response.status==200
+        with s.db() as c:c.execute('UPDATE nodes SET heartbeat=0 WHERE id=?',(pq['id'],))
+        subprocess.run(['node','tests/browser.cjs'],env=dict(os.environ,GRID_URL=url,HIST_NODE=pq["id"],HIST_USER=cid,GRID_PASSWORD=password),check=True,timeout=180)
     finally:proc.terminate();proc.wait()

@@ -46,7 +46,7 @@ function exportLink(k){
  return can('export')&&['customers','nodes','plans','finance','queue'].includes(name)?'<a class="btn" download href="/api/export/'+name+'">Экспорт JSON</a>':''
 }
 function staffHome(){
- return head('Рабочее пространство',esc(S.me.login)+' · '+roleLabels[S.me.role])+block('Доступные разделы','Для изменения прав обратитесь к владельцу','<div class="actions">'+['customers','nodes','plans','ledger'].filter(sectionAllowed).map(k=>button(meta[k][1],'nav:'+k)).join('')+'</div>')+(can('customers.read')?renewals():'')
+ return head('Рабочее пространство',esc(S.me.login)+' · '+roleLabels[S.me.role],historyButton())+block('Доступные разделы','Для изменения прав обратитесь к владельцу','<div class="actions">'+['customers','nodes','plans','ledger'].filter(sectionAllowed).map(k=>button(meta[k][1],'nav:'+k)).join('')+'</div>')+(can('customers.read')?renewals():'')
 }
 function renewals(){
  const list=S.customers.filter(c=>c.enabled&&c.expires<=S.time+7*day).sort((a,b)=>Number(!!a.handled)-Number(!!b.handled)||a.expires-b.expires)
@@ -150,7 +150,7 @@ function expiryChart(){
 function dashboard(){
  const t=tally(),n=S.nodes
  const row=(label,count,target)=>'<button class="task" data-action="'+target+'"><span>'+label+'</span><b>'+count+'</b>'+ico('arrow')+'</button>'
- return head('Операционный центр','Сводка на '+time(S.time),button('Обновить','refresh','','refresh')+button('Новый клиент','create:customers','primary','plus'))+
+ return head('Операционный центр','Сводка на '+time(S.time),historyButton()+button('Обновить','refresh','','refresh')+button('Новый клиент','create:customers','primary','plus'))+
  (!S.panel_origin&&!n.length?accessGuide():'')+
  '<div class="grid stats">'+metric('Активные подписки',t.active,'Всего клиентов · '+S.customers.length,'users')+metric('Узлы в сети',t.online+' / '+n.length,'По сигналу агента','server')+metric('Трафик',volume(n.reduce((a,x)=>a+x.up+x.down,0)),'Суммарно по узлам','grid')+metric('Поступления',money(t.revenue),'Ручной журнал · всё время','money')+'</div>'+
  '<div class="grid overview">'+expiryChart()+block('Требуют внимания','Перейти к списку',row('Истекают за 7 дней',t.soon,'clients:soon')+row('Истекли',t.expired,'clients:expired')+row('Квота исчерпана',S.customers.filter(x=>x.status==='limited').length,'clients:limited')+row('Приостановлены',t.paused,'clients:paused'))+'</div>'+
@@ -477,3 +477,49 @@ document.addEventListener('click',async e=>{
   else factorForm(op)
  }catch(error){const el=document.getElementById('window-error');if(el)el.textContent=error.message;else notify(error.message)}
 })
+
+function historyButton(){
+ return can('stats.read')&&(can('nodes.read')||can('customers.read'))?'<button type="button" id="traffic-open" class="btn">'+ico('grid')+'Трафик по периодам</button>':''
+}
+function trafficDialog(){
+ const filter=(k,label)=>can(k+'s.read')?'<label class="field">'+label+'<select name="'+k+'"><option value="">Все</option>'+S[k+'s'].map(x=>'<option value="'+esc(x.id)+'">'+esc(x.name)+'</option>').join('')+'</select></label>':''
+ showWindow('Трафик по периодам','<div class="traffic-filters"><label class="field">Период<select name="period"><option value="24h">24 часа</option><option value="7d">7 дней</option><option value="30d">30 дней</option><option value="90d">90 дней</option></select></label>'+filter('customer','Клиент')+filter('node','Узел')+'</div><p class="hint">UTC · по времени получения отчёта панелью. Последний интервал ещё идёт.</p><div id="traffic-data" aria-live="polite"></div>')
+ const out=document.querySelector('#traffic-data'),filters=document.querySelector('.traffic-filters')
+ let request=0
+ async function refresh(){
+  const id=++request,params=new URLSearchParams()
+  for(const el of filters.querySelectorAll('select'))if(el.value)params.set(el.name,el.value)
+  out.textContent='Загрузка…'
+  try{
+   const data=await api('/api/history?'+params)
+   if(id!==request||!out.isConnected)return
+   const {start,end,step,first,rows,up,down}=data
+   const stamp=t=>new Date(t*1000).toISOString().slice(0,16).replace('T',' ')
+   const label=t=>stamp(t).slice(5,step===3600?16:10)
+   const values=new Map(rows.map(row=>[row.time,row]))
+   const count=Math.floor((end-start)/step)+1,peak=Math.max(1,...rows.flatMap(r=>[r.up,r.down]))
+   let chart='',table=''
+   for(let i=0;i<count;i++){
+    const t=start+i*step,r=values.get(t),x=i*600/count,w=600/count
+    let bars=''
+    if(r){
+     for(const [j,k] of ['up','down'].entries()){
+      const h=r[k]?Math.max(1,100*r[k]/peak):0
+      bars+='<rect x="'+(x+w*(.08+.44*j))+'" y="'+(104-h)+'" width="'+w*.4+'" height="'+h+'" fill="'+(j?'#91abff':'#52cfb1')+'"/>'
+     }
+     if(!r.up&&!r.down)bars='<circle cx="'+(x+w/2)+'" cy="103" r="2" fill="#ccd4dd"/>'
+    }
+    chart+='<g><title>'+label(t)+' · '+(r?r.up+' / '+r.down+' Б':'нет данных')+'</title><rect x="'+x+'" width="'+(w*.96)+'" height="106" fill="'+(r?'#293441':'#192029')+'"/>'+bars+'</g>'
+    table='<div class="traffic-row"><span>'+label(t)+'</span><span>'+(r?r.up.toLocaleString('ru-RU'):'—')+'</span><span>'+(r?r.down.toLocaleString('ru-RU'):'—')+'</span></div>'+table
+   }
+   out.innerHTML='<div class="traffic-sum"><span>↑ От клиента <b>'+volume(up)+'</b></span><span>↓ К клиенту <b>'+volume(down)+'</b></span></div>'+
+    (rows.length?'<svg role="img" aria-label="Передано и получено" preserveAspectRatio="none" viewBox="0 0 600 108">'+chart+'</svg><div class="traffic-axis"><span>'+label(start)+'</span><span>'+label(end-end%step)+'</span></div><div class="traffic-row"><strong>UTC</strong><strong>↑ Исх., Б</strong><strong>↓ Вх., Б</strong></div><div class="traffic-rows">'+table+'</div>':'<p>Нет отчётов за выбранный период и фильтры.</p>')+
+    '<p class="hint">'+(first?'Первый образец панели · '+stamp(first)+' UTC':'Сбор ещё не начался')+'<br>Прочерк — нет образцов. Ноль — отчёт без прироста. Прежние итоги не распределяются по часам.</p>'+
+    (can('export')?'<a class="btn" download="traffic.json" href="/api/export/history?'+esc(params.toString())+'">Скачать JSON</a>':'')
+   if(!rows.length)out.querySelector('.traffic-sum').remove()
+  }catch(e){if(id===request)out.textContent=e.message}
+ }
+ filters.onchange=refresh
+ refresh()
+}
+document.addEventListener('click',e=>{if(e.target.closest('#traffic-open'))trafficDialog()})
