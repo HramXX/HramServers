@@ -234,10 +234,11 @@ class Store:
                 self.audit(c,'Группа / '+op,key)
         return {'count':len(ids)}
     def subscription(self,secret):
+        import client_formats as formats
         with self.db() as c:
             a=c.execute('SELECT * FROM eligible WHERE secret=?',(secret,)).fetchone()
             if not a or not a['enabled'] or a['expires']<=now():return None
-            links=[]
+            links=[];targets=[]
             for n in c.execute('SELECT * FROM nodes WHERE enabled=1 AND (scope="" OR scope=?) ORDER BY name',(a['team'],)):
                 opts=dict(encryption='none',security='tls',sni=n['host'],type='tcp')
                 profile=c.execute('SELECT sni,pub,sid FROM reality WHERE node=?',(n['id'],)).fetchone()
@@ -246,9 +247,10 @@ class Store:
                 elif n['wire']=='grpc':opts.update(type='grpc',serviceName='hram',mode='gun',alpn='h2')
                 elif n['wire']=='xhttp':opts.update(type='xhttp',path='/hram',mode='stream-one',alpn='h2')
                 query=urllib.parse.urlencode(opts)
+                targets.append(dict(id=n['id'],formats=[f for f in formats.FORMATS if formats.supports(f,n['wire'])]))
                 links.append(f"vless://{a['credential']}@{n['host']}:{n['port']}?{query}#{urllib.parse.quote(n['name'])}")
             used=c.execute("SELECT COALESCE(SUM(up+down),0) FROM traffic WHERE customer=?",(a['id'],)).fetchone()[0]
-            return dict(name=a['name'],expires=a['expires'],links=links,quota=a['quota'],used=used,invite=a['id'])
+            return dict(name=a['name'],expires=a['expires'],links=links,targets=targets,quota=a['quota'],used=used,invite=a['id'])
     def node_sync(self,ident,t,b=None):
         with self.db() as c:
             n=c.execute('SELECT * FROM nodes WHERE id=?',(ident,)).fetchone()
@@ -341,8 +343,16 @@ class HTTP(http.server.BaseHTTPRequestHandler):
             kind={'html':'text/html','js':'application/javascript','css':'text/css','svg':'image/svg+xml'}[f.suffix[1:]]
             return self.respond(200,f.read_bytes(),kind)
         if method=='GET' and path.startswith('/s/'):
-            secret=path.split('/')[-1]
+            import client_formats as formats
+            match=re.fullmatch(r'/s/([A-Za-z0-9_-]{43})(?:/(xray|sing-box|mihomo)(?:/([a-f0-9-]{36}))?)?',path)
+            if not match:return self.respond(404,'Подписка недоступна','text/plain')
+            secret,fmt,node=match.groups()
             data=s.subscription(secret)
+            if data and fmt:
+                cfg=formats.generate(data,fmt,node)
+                if not cfg:return self.respond(404,'Подписка недоступна','text/plain')
+                ext='yaml' if fmt=='mihomo' else 'json'
+                return self.respond(200,cfg,headers={'Content-Disposition':f'attachment; filename="hram-{fmt}.{ext}"','Subscription-Userinfo':f"expire={data['expires']}"})
             if data is None:return self.respond(404,'Подписка недоступна','text/plain')
             return self.respond(200,base64.b64encode('\n'.join(data['links']).encode()),'text/plain',{'Subscription-Userinfo':f"expire={data['expires']}"})
         n=re.fullmatch(r'/api/node/([a-f0-9-]+)/(config|report)',path)

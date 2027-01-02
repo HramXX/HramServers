@@ -73,7 +73,26 @@ await page.getByText(/Обработано/).first().waitFor()
 await page.getByRole('button',{name:'Добавить клиента'}).click();await page.locator('dialog input[name=name]').fill('QA '+Date.now());const name=await page.locator('dialog input[name=name]').inputValue();await page.locator('dialog select[name=plan]').selectOption({label:'Plus'});await shot('new-customer');await page.locator('dialog button[type=submit]').click();await page.getByText(name,{exact:true}).waitFor();await page.getByRole('textbox',{name:'Поиск'}).fill(name);assert.equal(await page.locator('tbody tr').count(),1);
 await page.locator('.pick').check();await page.getByText('С выбранными').click();await page.locator('dialog select[name=op]').selectOption('team');await page.locator('dialog input[name=team]').fill('qa-group');await page.locator('dialog button[type=submit]').click();await page.getByText(/qa-group/).waitFor();
 await page.getByRole('button',{name:'Открыть'}).click();await page.getByRole('heading',{name,exact:true}).waitFor();await shot('customer-detail');await page.getByRole('button',{name:'Ссылка подписки'}).click();await page.locator("img.qr").waitFor();let url=await page.locator('dialog .token').first().innerText();assert.ok(url.startsWith(base+'/s/'));let response=await ctx.request.get(url);assert.equal(response.status(),200);assert.ok(Buffer.from(await response.text(),'base64').toString().includes('vless://'));const portal=await page.getByRole('link',{name:'Открыть страницу клиента'}).getAttribute('href');const customerTab=await ctx.newPage();customerTab.on('pageerror',e=>errors.push(e.message));await customerTab.goto(portal);await customerTab.getByRole('heading',{name:'Ваш персональный доступ'}).waitFor();await customerTab.getByRole('button',{name:'Копировать подписку'}).waitFor();assert.equal(await customerTab.locator('.portal-node').count(),3);for(const label of ['Vision','XHTTP','gRPC'])assert.ok((await customerTab.locator('.portal-node p').allInnerTexts()).some(t=>t.includes(label)),label)
-await customerTab.locator('img.qr').waitFor();await customerTab.getByText('Код приглашения').waitFor();await capture(customerTab,'portal');await customerTab.setViewportSize({width:390,height:844});await capture(customerTab,'mobile-portal');await customerTab.close();await page.locator('dialog .window-footer [data-action=close]').click();
+await customerTab.locator('img.qr').waitFor();await customerTab.getByText('Код приглашения').waitFor();await capture(customerTab,'portal');await customerTab.setViewportSize({width:390,height:844});await capture(customerTab,'mobile-portal');for(const [fmt,count] of [['sing-box',2],['xray',3],['mihomo',3]]){
+ const selector=customerTab.locator('#client-format')
+ assert.equal(await selector.count(),1)
+ await selector.selectOption(fmt)
+ assert.equal(await customerTab.locator('#client-node option').count(),count+1)
+ assert.equal(await customerTab.locator('.portal-node:visible').count(),count)
+ if(fmt==='sing-box')await customerTab.getByText(/XHTTP недоступен/).waitFor()
+ const path=await customerTab.locator('#client-download').getAttribute('href')
+ const r=await ctx.request.get(path)
+ assert.equal(r.status(),200)
+ const cfg=await r.json()
+ assert.equal((cfg.proxies||cfg.outbounds).length,count+(fmt==='sing-box'?1:0))
+ await customerTab.locator('#client-node').selectOption({index:1})
+ const [file]=await Promise.all([customerTab.waitForEvent('download'),customerTab.locator('#client-download').click()])
+ assert.equal(file.suggestedFilename(),'hram-'+fmt+(fmt==='mihomo'?'.yaml':'.json'))
+ await file.delete()
+ await capture(customerTab,'mobile-'+fmt)
+}
+await customerTab.setViewportSize({width:1440,height:1000});await capture(customerTab,'formats')
+await customerTab.close();await page.locator('dialog .window-footer [data-action=close]').click();
 await page.getByRole('button',{name:'Открыть'}).click();await page.getByRole('button',{name:'Продлить',exact:true}).click();await page.locator('dialog input[name=days]').fill('5');await shot('renewal');await page.locator('dialog button[type=submit]').click();await page.locator('dialog').waitFor({state:'hidden'});
 await page.getByRole('button',{name:'Открыть'}).click();await page.getByRole('button',{name:'Приостановить'}).click();await page.getByRole('button',{name:'Подтвердить'}).click();await page.locator('dialog').waitFor({state:'hidden'});assert.equal((await ctx.request.get(url)).status(),404);
 await page.getByRole('button',{name:'Открыть'}).click();await page.getByRole('button',{name:'Удалить'}).click();await page.getByRole('button',{name:'Подтвердить'}).click();await page.getByText('Клиенты не найдены').waitFor();

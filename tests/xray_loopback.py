@@ -95,6 +95,11 @@ def main():
             p=agent.config()
             runner.apply(p);agent.report(p['revision'],'');assert s.report()['nodes'][0]['status']=='online'
             assert runner.proc and runner.proc.poll() is None
+            if '--exports' in sys.argv:
+                import export_loopback
+                with s.db() as db:secret=db.execute('SELECT secret FROM customers WHERE id=?',(c['id'],)).fetchone()[0]
+                export_loopback.exercise(srv.origin+'/s/'+secret,wire,bool(runner.reality),d,cert,[str(Path(b).resolve()) for b in [binary,*sys.argv[-2:]]],socksport,origin.server_port,fetch_socks)
+                return
             def connect():
                 from urllib.parse import urlsplit,parse_qsl
                 with s.db() as db:secret=db.execute('SELECT secret FROM customers WHERE id=?',(c['id'],)).fetchone()[0]

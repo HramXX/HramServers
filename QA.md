@@ -1,3 +1,41 @@
+# Приёмка 1.2.0-rc.12
+
+Стенд Windows amd64 с локальным Xray 26.12.31, одноразовыми учётками и сертификатами. Исходная RC.11 имеет SHA-256 9261650c0fde6ad60b3e4e598d28ef9e810ff721f199f00ebeabc364ec25fd3e.
+
+| Клиент | TLS | REALITY | Валидатор |
+| --- | --- | --- | --- |
+| [Xray-core 26.12.31](https://github.com/XTLS/Xray-core/blob/v26.12.31/infra/conf/vless.go) | TCP, Vision, gRPC, XHTTP | TCP, Vision, gRPC, XHTTP | run -test |
+| [sing-box 1.14.13](https://github.com/SagerNet/sing-box/blob/v1.14.13/docs/configuration/shared/v2ray-transport.md) | TCP, Vision, gRPC | TCP, Vision, gRPC | check |
+| [mihomo 1.19.36](https://github.com/MetaCubeX/mihomo/blob/v1.19.36/adapter/outbound/vless.go) | TCP, Vision, gRPC, XHTTP | TCP, Vision, gRPC, XHTTP | -t |
+
+22 сочетания прошли. Валидаторы получили оригинальные файлы из /s/, включая отдельную проверку общей подписки с восемью узлами (шесть для sing-box). Для реального трафика заменены только адрес на loopback, порт локального SOCKS и доверие к временному TLS-сертификату. Проверен ответ локального HTTP-сервера через SOCKS. В mihomo без [параметра support-x25519mlkem768](https://github.com/MetaCubeX/mihomo/blob/v1.19.36/adapter/outbound/reality.go) REALITY не прошёл сетевую проверку. Параметр включён, проверка сертификатов сохранена.
+
+- HTTP проверяет две группы, чужой узел, неизвестный формат, XHTTP для sing-box, квоту, срок, приостановку, ротацию, no-store и no-referrer. Конфигурации не содержат URL подписки.
+- Playwright и Edge 1440/390. Восемь разделов, вход, права, кабинет, старые QR и VLESS, выбор ядра, фильтр и скачивание. Без JS-ошибок и горизонтального переполнения.
+- Миграция синтетической RC.11, два открытия, проверка SQLite и сравнение данных 28 таблиц, сессии владельца и синхронизации узла.
+- Windows пропускает два теста Linux (управляющий терминал и TIME_WAIT). На Linux заранее проверьте версии и SHA-256 бинарников sing-box и mihomo по официальным релизам. Скрипт проверяет их хеши автоматически только на Windows. Xray сверяется на обеих ОС.
+
+```sh
+python3 -B -m unittest discover tests
+python3 -B tests/profile_matrix.py /path/to/xray /usr/bin/openssl --exports /path/to/sing-box /path/to/mihomo
+GRID_BROWSER=chromium python3 -B tests/e2e.py
+```
+
+Первоначальная проверка ограничивалась Windows. Независимые результаты ниже.
+
+
+## Независимая приёмка, 2 января 2027
+
+Источник: архив RC.12 SHA-256 `2b1a35c7b789993235181279fe8282fb55b26376dcf2b62d2b86f50a0d4036e9`, 70 файлов.
+
+- Ubuntu 24.04 x86_64: полный прогон 72/72 PASS (152.762 с) под непривилегированным пользователем. Windows Edge / Playwright: свежий распакованный архив, 8 разделов, 1440/390 px, кабинет, вход/права, выбор ядра/узла и выдача конфигурации, без JS-ошибок.
+- Реальные независимые туннели и штатные валидаторы Linux: Xray 26.12.31 (8/8), sing-box 1.14.13 (6/6), mihomo 1.19.36 (8/8), всего 22/22. Только loopback; systemd тестовая служба с IPAddressDeny=any, IPAddressAllow=localhost. XHTTP исключён для sing-box. Официальные архивы sing-box и mihomo проверены по SHA-256 и размеру из соответствующих GitHub Release API; SHA-256 извлечённых Linux бинарников: sing-box `c6b9612fd7c51d0933604ed0d02c063bba9fa98e6cac665a82f64d5424b26751`, mihomo `9c927c23d633c486dd22badbc093a7f4d1bf95460925e37a0c85cb7fb6efc169`. Использовались только изолированные бинарники, без глобальной установки.
+- Подписанное лабораторное systemd-обновление RC.11 → RC.12: 27/27 прикладных таблиц совпали, прежняя учётная запись сохранена; SQLite integrity и foreign_key_check PASS. Служба активна на loopback, healthz 200, join.sh соответствует подписанному пакету, автообновление выключено.
+- Прямой импорт в Happ, Hiddify, v2RayTun, Karing, графические Clash-клиенты и межхостовые испытания не проверены. CI Chromium для RC.12 и официальный выпуск ещё предстоят.
+
+
+---
+
 # Приёмка 1.2.0-rc.11
 
 Исходная RC.10 имеет SHA-256 21b01e4139081cd28b014222b91ab0b4f399618fecb21d6e764920000c3aa102. Выполнено на Windows x64 в отдельном каталоге, без обращения к рабочей панели.

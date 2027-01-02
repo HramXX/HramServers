@@ -8,16 +8,56 @@ function layout(data){
  panel.append(el('p','muted','Ссылка принадлежит только вам. Не передавайте её третьим лицам.'));
  if(!data){panel.append(el('p','error','Подписка недоступна. Обратитесь к администратору.'));container.replaceChildren(container.querySelector('header'),panel);return}
  panel.append(el('div','badge green','Доступ активен до '+new Date(data.expires*1000).toLocaleDateString('ru-RU')));
- const url=location.origin+'/s/'+secret,link=el('div','token',url);
- panel.append(el('h2','','Ссылка подписки'),link,button('Копировать подписку',url));
- panel.append(el('p','hint','Вставьте ссылку в VPN-клиент, который поддерживает VLESS и обновление подписок. Доступные серверы ниже.'));
- const qr=qrcode(0,'M');qr.addData(url);qr.make()
- const image=el('img','qr');image.src=qr.createDataURL(5,20);image.alt='QR подписки'
+ const base=location.origin+'/s/'+secret;
+ const formats=el('select'),target=el('select'),summary=el('p','hint'),output=el('div','delivery');
+ formats.id='client-format';target.id='client-node';summary.setAttribute('role','status');
+ const field=(title,select)=>{const label=el('label','stack',title);label.append(select);return label};
+ const choices=el('div','format-grid');
+ choices.append(field('Приложение или ядро',formats),field('Сервер',target));
+ const list=[['','VLESS · Base64'],['xray','Xray · JSON'],['sing-box','sing-box · JSON'],['mihomo','mihomo · Clash Meta YAML']];
+ for(const [key,title] of list){
+   const o=new Option(title,key);o.disabled=!!key&&!data.targets.some(n=>n.formats.includes(key));if(o.disabled)o.text+=' · нет совместимых узлов';formats.add(o)
+ }
+ function update(){
+   const key=formats.value, node=target.value;
+   const url=base+(key?'/'+key+(node?'/'+node:''):'');
+   nodes.querySelectorAll('.portal-node').forEach((card,i)=>{
+     const info=data.targets[i];
+     card.hidden=!!key&&(!info.formats.includes(key)||!!node&&node!==info.id);
+   });
+   const messages={'':'Вставьте ссылку в клиент с поддержкой VLESS или отсканируйте QR.',
+     'xray':'Xray использует первый сервер по умолчанию. Для другого выберите его в списке.',
+     'sing-box':'Включён выбор сервера через selector. XHTTP недоступен в sing-box 1.14.13.',
+     'mihomo':'Выбор сервера в группе HramServers. Для ядра mihomo 1.19.36.'};
+   summary.textContent=messages[key]+(key?' Локальный SOCKS · 127.0.0.1:10808.':'');
+   const row=el('div','row'),link=el('div','token',url);
+   row.append(button('Копировать подписку',url));
+   if(key){
+     const download=el('a','btn','Скачать файл');
+     download.id='client-download';download.href=url;download.download='hram-'+key+(key==='mihomo'?'.yaml':'.json');row.append(download)
+   }
+   const qr=qrcode(0,'M');qr.addData(url);qr.make();
+   const image=el('img','qr');image.src=qr.createDataURL(5,20);image.alt='QR подписки';
+   output.replaceChildren(link,row,image)
+ }
+ function selectFormat(){
+   const key=formats.value;
+   const allowed=data.targets.map((n,i)=>({...n,i})).filter(n=>!key||n.formats.includes(key));
+   target.replaceChildren(new Option('Все доступные · '+allowed.length,''));
+   for(const n of allowed)target.add(new Option(decodeURIComponent(new URL(data.links[n.i]).hash.slice(1)),n.id));
+   target.disabled=!key;
+   update()
+ }
+ formats.onchange=selectFormat;target.onchange=update;
+ panel.append(el('h2','','Ссылка подписки'),choices,summary,output);
+ if(data.links.length)formats.disabled=false;
+ else {formats.disabled=true;target.disabled=true;summary.textContent='Настройки появятся после назначения сервера.'}
  const mib=n=>(n/1048576).toLocaleString('ru-RU',{maximumFractionDigits:3})+' МиБ'
- panel.append(image,el('p','muted','Трафик · '+mib(data.used)+(data.quota?' из '+mib(data.quota):' без лимита')),el('h2','','Код приглашения'),el('div','token',data.invite))
+ panel.append(el('p','muted','Трафик · '+mib(data.used)+(data.quota?' из '+mib(data.quota):' без лимита')),el('h2','','Код приглашения'),el('div','token',data.invite))
  const nodes=el('section','block stack');nodes.append(el('h2','','Точки подключения'));
  if(!data.links.length)nodes.append(el('p','muted','Серверов пока нет.'));
- for (const link of data.links){const u=new URL(link);const mode=u.searchParams.get('flow')==='xtls-rprx-vision'?'Vision':({grpc:'gRPC',xhttp:'XHTTP'})[u.searchParams.get('type')]||'TCP';const card=el('article','portal-node');card.append(el('strong','',decodeURIComponent(u.hash.slice(1))),el('p','muted',u.hostname+':'+u.port+' · VLESS / '+mode+' / '+u.searchParams.get('security').toUpperCase()),el('div','token',link),button('Копировать конфигурацию',link));nodes.append(card)}
+ for (const link of data.links){const u=new URL(link);const mode=u.searchParams.get('flow')==='xtls-rprx-vision'?'Vision':({grpc:'gRPC',xhttp:'XHTTP'})[u.searchParams.get('type')]||'TCP';const card=el('article','portal-node');card.append(el('strong','',decodeURIComponent(u.hash.slice(1))),el('p','muted',u.hostname+':'+u.port+' · VLESS / '+mode+' / '+u.searchParams.get('security').toUpperCase()),el('div','token',link),button('Копировать VLESS',link));nodes.append(card)}
+ if(data.links.length)selectFormat();
  container.replaceChildren(container.querySelector('header'),panel,nodes);
 }
 fetch('/api/subscription/'+encodeURIComponent(secret),{cache:'no-store'}).then(async r=>layout(r.ok?await r.json():null)).catch(()=>layout(null));
