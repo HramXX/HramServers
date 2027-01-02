@@ -9,6 +9,9 @@ def platform_pin(system,arch):
     return json.loads((ns.ROOT/'xray-pins.json').read_bytes())['linux-x86_64']
 
 def extract(pin,data):
+    if pin.get('core')=='hysteria':
+        need(pin==ns.HY2 and len(data)==pin['size'] and ns.digest(data)==pin['binary'],'Hysteria SHA-256 or size')
+        return data
     need(len(data)==pin['size'] and ns.digest(data)==pin['archive'],'Xray ZIP SHA-256')
     with zipfile.ZipFile(io.BytesIO(data)) as z:
         need(z.namelist().count('xray')==1 and z.getinfo('xray').file_size==pin['length'],'Xray ZIP layout')
@@ -17,6 +20,12 @@ def extract(pin,data):
     return binary
 
 def obtain(pin,current=None):
+    if pin.get('core')=='hysteria':
+        if current and (current/'hysteria').is_file():
+            binary=(current/'hysteria').read_bytes()
+            if ns.digest(binary)==pin['binary']:return extract(pin,binary)
+        print('Загрузка Hysteria',pin['version'],'· apernet/hysteria · UDP',flush=True)
+        return extract(pin,boot.get('https://github.com/apernet/hysteria/releases/download/app/v'+pin['version']+'/hysteria-linux-amd64',pin['size']))
     if current and (current/'xray').is_file():
         binary=(current/'xray').read_bytes()
         if ns.digest(binary)==pin['binary']:return binary
@@ -29,7 +38,7 @@ def matches(path,fields,token,binary):
     cfg=json.loads((path/'settings.json').read_bytes())
     return (all(cfg.get(k)==v for k,v in fields.items()) and
             hmac.compare_digest((path/'private/token').read_bytes(),token.encode()) and
-            (path/'xray').read_bytes()==binary)
+            (path/fields.get('core','xray')).read_bytes()==binary)
 
 def existing(base,panel,ident,trust):
     if not os.path.lexists(base):return None
@@ -87,21 +96,22 @@ def enroll(a,trust):
     print('Панель',a.panel,'· ID',a.id,flush=True)
     token=ns.read_token()
     cfg=ns.authenticate(a.panel,a.id,token,a.ca)
-    print('Адрес узла',cfg['host'],cfg['port'],'·','REALITY' if cfg.get('reality') else 'TLS')
+    if ns.core_for(cfg)=='hysteria':pin=ns.HY2
+    print('Адрес узла',ns.core_for(cfg),cfg['host'],cfg['port'],'·','REALITY' if cfg.get('reality') else 'TLS')
     materials(a,cfg,cur)
     a.command='update' if cur else 'install'
     a.version=pin['version'];a.sha256=pin['binary'];a.trust=trust
     binary=obtain(pin,cur)
-    fields=dict(trust=trust,host=cfg['host'],port=cfg['port'],version=a.version,sha256=a.sha256)
+    fields=dict(core=ns.core_for(cfg),trust=trust,host=cfg['host'],port=cfg['port'],version=a.version,sha256=a.sha256)
     if cur and matches(cur,fields,token,binary):
         files=[(a.reality or a.key,'private/material'),(a.cert,'chain.pem'),(a.ca,'panel-ca.pem'),(a.tls_ca,'tls-ca.pem')]
         unchanged=all((Path(src).read_bytes()==(cur/name).read_bytes() if src and (cur/name).exists() else not src and not (cur/name).exists()) for src,name in files)
-        if unchanged and all((cur/f).read_bytes()==(ns.ROOT/f).read_bytes() for f in ['VERSION','node_setup.py','node_agent.py']):
+        if unchanged and all((cur/f).read_bytes()==(ns.ROOT/f).read_bytes() for f in ['VERSION','node_setup.py','node_agent.py','hysteria_agent.py']):
             if subprocess.run(['systemctl','is-active','--quiet',ns.UNIT.name]).returncode:ns.restart()
             print('Узел уже установлен. Токен проверен, запуск подтверждён.')
             return
     with tempfile.TemporaryDirectory(dir='/var/tmp') as d:
-        a.binary=str(Path(d)/'xray')
+        a.binary=str(Path(d)/ns.core_for(cfg))
         ns.store(Path(a.binary),binary)
         ns.install(a,(token,cfg))
 

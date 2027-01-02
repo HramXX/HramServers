@@ -85,8 +85,8 @@ function sorted(key,items,fields){
 function table(headers,rows){
  return rows.length?'<div class="table-wrap"><table><thead><tr>'+headers.map(h=>'<th>'+h+'</th>').join('')+'</tr></thead><tbody>'+rows.map(cells=>'<tr>'+cells.map((cell,i)=>'<td data-title="'+headers[i]+'">'+cell+'</td>').join('')+'</tr>').join('')+'</tbody></table></div>':empty('Нет записей по выбранным условиям')
 }
-const wires={tcp:'TCP',vision:'TCP · Vision',xhttp:'XHTTP · stream-one',grpc:'gRPC · gun',trojan:'Trojan · TCP',vmess:'VMess · TCP'}
-const wireLabel=x=>(['trojan','vmess'].includes(x.wire)?'':'VLESS · ')+(wires[x.wire]||'TCP')
+const wires={tcp:'TCP',vision:'TCP · Vision',xhttp:'XHTTP · stream-one',grpc:'gRPC · gun',trojan:'Trojan · TCP',vmess:'VMess · TCP',hy2:'Hysteria2 · UDP'}
+const wireLabel=x=>(['trojan','vmess','hy2'].includes(x.wire)?'':'VLESS · ')+(wires[x.wire]||'TCP')
 function nodeRows(){
  return table(['Узел','Состояние','Транспорт','Синхронизация','Трафик ↑ / ↓','Действия'],sorted('nodes',S.nodes,x=>[x.name,x.host,x.region,wireLabel(x),x.reality?'REALITY':'TLS']).map(x=>[
  '<h3>'+esc(x.name)+'</h3><small>'+esc(x.region)+' · '+esc(x.host)+':'+x.port+'</small>',
@@ -100,7 +100,7 @@ function nodeRows(){
 function nodes(){
  return head(meta.nodes[2],meta.nodes[3],button('Добавить узел','create:nodes','primary','plus'))+
  block('Узлы сети','Всего · '+S.nodes.length,controls('nodes',{name:'Имя',region:'Регион',heartbeat:'Сигнал'},{online:'В сети',offline:'Не подключён',error:'Ошибка',paused:'Приостановлен'},'Узел, адрес или регион')+'<div id="list-nodes">'+nodeRows()+'</div>')+
- block('Подключение агента','Для выделенного сервера','<p class="hint">Подготовьте HTTPS-адрес панели и проверенный Xray. Откройте «Подключение» в строке узла для инструкции и диагностики.</p>')
+ block('Подключение агента','Для выделенного сервера','<p class="hint">Подготовьте HTTPS-адрес панели. Ядро зависит от выбранного протокола. Откройте «Подключение» в строке узла для инструкции и диагностики.</p>')
 }
 const invoiceLabels={open:'Открыт',test_paid:'Оплачен в тесте',cancelled:'Отменён'}
 const orderLabels={pending:'Ожидает',paid:'Подтверждён',failed:'Ошибка',cancelled:'Отменён',invalidated:'Условия изменились',expired:'Истёк'}
@@ -175,14 +175,15 @@ function wizard(id){
  drafts.set(id,d)
  const fallback=x.heartbeat&&x.heartbeat<=S.time-90?'Нет свежего сигнала. Проверьте службу, сеть и сертификат.':!x.heartbeat?'Агент ещё не отчитался. После установки обновите статус.':!x.synced?'Проверьте порт, домен и профиль на узле.':'Отчёт получен. Проверьте доступность через VPN-клиент.'
  const line=(label,key)=>field(label,key,d[key]||'','text',false)
+ const core=x.wire==='hy2'?'Hysteria':'Xray'
  showWindow('Подключение · '+x.name,'<div class="node-guide" id="join"><section><b>01 / Размещение</b>'+
  selectField('Где запустить агент','kind',[{id:'remote',name:'Отдельный VPS'},{id:'local',name:'На сервере панели'}],d.kind)+'<p id="where"></p><p>'+esc(x.host)+':'+x.port+' · '+wireLabel(x)+' / '+(x.reality?'REALITY · '+esc(x.profile?.sni):'TLS')+'</p></section>'+
- '<section><b>02 / Подключение</b>'+selectField('Способ установки','method',[...(S.join_sha?[{id:'auto',name:'Одна команда · Xray автоматически'}]:[]),{id:'expert',name:'Вручную из исходников'}],d.method)+
+ '<section><b>02 / Подключение</b>'+selectField('Способ установки','method',[...(S.join_sha?[{id:'auto',name:'Одна команда · '+core+' автоматически'}]:[]),{id:'expert',name:'Вручную из исходников'}],d.method)+
  (S.join_sha?'':'<p>В этой сборке нет подписанного комплекта. Доступен ручной способ.</p>')+
  '<div class="form-grid">'+line('HTTPS-адрес панели','panel')+line('Свой CA панели · путь при необходимости','ca')+'</div>'+
- '<div id="automatic"><p>Ubuntu 24.04 или Debian 12 · x86_64. Узел проверит подпись комплекта, загрузит Xray из XTLS/Xray-core и сверит хеши архива и бинарника.</p><p>'+(x.reality?'Подготовьте на узле файл /root/reality.json из шага создания профиля.':'Используются локальные сертификаты Let’s Encrypt. Если они не найдены, укажите пути в терминале.')+'</p><p>Сверьте адрес панели перед запуском. Повторите команду после замены токена.</p></div>'+
- '<div id="expert" class="form-grid"><p class="full">Запускайте из проверенной копии исходников. Сверьте хеш распакованного Xray.</p>'+line('Путь к Xray','binary')+line('Версия Xray · X.Y.Z','version')+line('SHA-256 бинарника','sha')+(x.reality?line('Профиль REALITY','reality'):line('Цепочка сертификатов','cert')+line('Путь к приватному ключу','key'))+'</div><p id="check" role="status"></p><pre id="command" hidden></pre><button id="copy-command" type="button" class="btn primary" disabled>Копировать команду</button><p>Токен вводится только в скрытом запросе установщика. При утрате замените его через «Управление». DNS и firewall настройте самостоятельно.</p></section>'+
- '<section><b>03 / Состояние агента</b><p>'+status(x.status)+' · '+esc(nodeRuntime(x))+' · Xray '+esc(x.binary||'версия неизвестна')+'</p><p>Последний сигнал · '+(x.heartbeat?time(x.heartbeat):'нет')+'<br>Подписок · '+(x.eligible??'—')+'<br>Ревизия агента · '+esc(x.revision?.slice(0,12)||'нет')+'<br>Ревизия панели · '+esc(x.expected?.slice(0,12)||'нет')+'</p><p class="'+(x.error?'error':'hint')+'">'+esc(x.error||fallback)+'</p><pre>sudo systemctl status hramnode --no-pager</pre>'+button('Проверить статус','probe:nodes:'+id,'primary')+'</section></div>')
+ '<div id="automatic"><p>Ubuntu 24.04 или Debian 12 · x86_64. Узел проверит подпись комплекта, загрузит '+(x.wire==='hy2'?'Hysteria 2.14.2 из apernet/hysteria и сверит размер и SHA-256. Разрешите UDP на порту '+x.port+' в правилах вашего VPS.':'Xray из XTLS/Xray-core и сверит хеши архива и бинарника.')+'</p><p>'+(x.reality?'Подготовьте на узле файл /root/reality.json из шага создания профиля.':'Используются локальные сертификаты Let’s Encrypt. Если они не найдены, укажите пути в терминале.')+'</p><p>Сверьте адрес панели перед запуском. Повторите команду после замены токена.</p></div>'+
+ '<div id="expert" class="form-grid"><p class="full">Запускайте из проверенной копии исходников. Сверьте SHA-256 файла '+core+'.</p>'+line('Путь к '+core,'binary')+line('Версия '+core+' · X.Y.Z','version')+line('SHA-256 бинарника','sha')+(x.reality?line('Профиль REALITY','reality'):line('Цепочка сертификатов','cert')+line('Путь к приватному ключу','key'))+'</div><p id="check" role="status"></p><pre id="command" hidden></pre><button id="copy-command" type="button" class="btn primary" disabled>Копировать команду</button><p>Токен вводится только в скрытом запросе установщика. При утрате замените его через «Управление». DNS и firewall настройте самостоятельно.</p></section>'+
+ '<section><b>03 / Состояние агента</b><p>'+status(x.status)+' · '+esc(nodeRuntime(x))+' · '+core+' '+esc(x.binary||'версия неизвестна')+'</p><p>Последний сигнал · '+(x.heartbeat?time(x.heartbeat):'нет')+'<br>Подписок · '+(x.eligible??'—')+'<br>Ревизия агента · '+esc(x.revision?.slice(0,12)||'нет')+'<br>Ревизия панели · '+esc(x.expected?.slice(0,12)||'нет')+'</p><p class="'+(x.error?'error':'hint')+'">'+esc(x.error||fallback)+'</p><pre>sudo systemctl status hramnode --no-pager</pre>'+button('Проверить статус','probe:nodes:'+id,'primary')+'</section></div>')
  const box=document.querySelector('#join'),copy=box.querySelector('#copy-command'),pre=box.querySelector('#command')
  const sync=()=>{
   for(const el of box.querySelectorAll('input,select'))d[el.name]=el.value.trim()
@@ -196,7 +197,7 @@ function wizard(id){
   if(!valid)err='Укажите HTTPS-адрес без пути.'
   else if(d.kind==='local'&&[4183,Number(new URL(d.panel).port||443)].includes(Number(x.port)))err='Выберите свободный порт узла, отличный от панели и HTTPS.'
   else if(keys.some(k=>!/^\/[a-zA-Z0-9._/-]+$/.test(d[k])||d[k].split('/').includes('..')))err='Нужны абсолютные пути без пробелов и переходов вверх.'
-  else if(!auto&&!/^\d+\.\d+\.\d+$/.test(d.version))err='Введите версию Xray.'
+  else if(!auto&&!/^\d+\.\d+\.\d+$/.test(d.version))err='Введите версию ядра.'
   else if(!auto&&!/^[\da-f]{64}$/i.test(d.sha))err='Нужны 64 знака SHA-256.'
   else if(!/^[a-f0-9-]{36}$/.test(id)||auto&&!/^[a-f0-9]{64}$/.test(S.join_sha||''))err='Проверенный пакет недоступен.'
   box.querySelector('#check').textContent=err||'Формат проверен. Команду запускайте в интерактивном SSH-терминале.'
@@ -310,11 +311,11 @@ if(f.elements.transport){
  const sync=()=>{const box=f.querySelector('#reality-inputs');box.hidden=f.elements.transport.value!=='reality';box.querySelectorAll('input').forEach(el=>el.disabled=box.hidden)}
  const help=()=>{
   const wire=f.elements.wire.value
-  const forced={trojan:'reality',vmess:'tls'}[wire]
+  const forced={trojan:'reality',vmess:'tls',hy2:'tls'}[wire]
   for(const opt of f.elements.transport.options)opt.disabled=!!forced&&opt.value!==forced
   if(forced)f.elements.transport.value=forced
   sync()
-  const desc={trojan:'Trojan работает только с REALITY. Нужен агент RC.13.',vmess:'VMess AEAD с TLS и проверкой сертификата. Нужен агент RC.13.',tcp:'Стандартный TCP. Совместим с прежними агентами.',vision:'Vision поверх TCP · xtls-rprx-vision.',grpc:'HTTP/2 · сервис hram, режим gun.',xhttp:'HTTP/2 · путь /hram, режим stream-one.'}
+  const desc={hy2:'Hysteria2 · QUIC поверх UDP. Укажите DNS-имя сертификата и свободный UDP-порт. Нужен агент RC.14. Проверьте правила UDP в firewall.',trojan:'Trojan работает только с REALITY. Нужен агент RC.13.',vmess:'VMess AEAD с TLS и проверкой сертификата. Нужен агент RC.13.',tcp:'Стандартный TCP. Совместим с прежними агентами.',vision:'Vision поверх TCP · xtls-rprx-vision.',grpc:'HTTP/2 · сервис hram, режим gun.',xhttp:'HTTP/2 · путь /hram, режим stream-one.'}
   f.querySelector('#wire-help').textContent=desc[wire]+(forced||wire==='tcp'?'':' Нужен агент RC.11 или новее. Перед сменой обновите узел, затем обновите подписки в клиенте.')
  }
  f.elements.wire.onchange=help;help()

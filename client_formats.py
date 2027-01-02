@@ -4,9 +4,14 @@ from urllib.parse import urlsplit,parse_qsl,unquote,urlencode,quote
 
 FORMATS=('xray','sing-box','mihomo')
 def supports(fmt,wire):
+    if wire=='hy2':return fmt in ('sing-box','mihomo')
     return fmt in FORMATS and wire in ('tcp','vision','grpc','xhttp','trojan','vmess') and not (fmt=='sing-box' and wire=='xhttp')
 
 def share(node,credential,opts):
+    if node['wire']=='hy2' and opts['security']=='tls':
+        import hashlib
+        name=hashlib.sha256(('hy2:'+credential).encode()).hexdigest()[:24]
+        return f"hysteria2://{name}:{credential}@{node['host']}:{node['port']}/?sni={node['host']}#{quote(node['name'],safe='')}"
     if node['wire']=='trojan' and opts['security']=='reality':
         query=urlencode({k:v for k,v in opts.items() if k!='encryption'})
         return f"trojan://{credential}@{node['host']}:{node['port']}?{query}#{quote(node['name'],safe='')}"
@@ -55,6 +60,15 @@ def protocol_item(fmt,link,index):
     return item
 
 def outbound(fmt,link,index):
+    if link.startswith('hysteria2://'):
+        u=urlsplit(link)
+        label=f'HS {index} · {unquote(u.fragment)}'
+        auth=u.username+':'+u.password
+        if fmt=='mihomo':
+            return dict(type='hysteria2',name=label,server=u.hostname,port=u.port,password=auth,sni=u.hostname,udp=True)
+        if fmt=='sing-box':
+            return dict(type='hysteria2',tag=label,server=u.hostname,server_port=u.port,password=auth,tls=dict(enabled=True,server_name=u.hostname))
+        raise ValueError('Unsupported format')
     if link.startswith(('trojan://','vmess://')):return protocol_item(fmt,link,index)
     u=urlsplit(link)
     q=dict(parse_qsl(u.query,strict_parsing=True))

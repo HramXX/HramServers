@@ -1,4 +1,4 @@
-"""Dedicated Xray node agent for HramServers. Owns only a separate child process."""
+"""Dedicated multi-core node agent for HramServers. Owns only a separate child process."""
 import ssl,argparse, hashlib, json, os, re, socket, subprocess, tempfile, time, urllib.error, urllib.parse, urllib.request, uuid
 from pathlib import Path
 def configure_reality(cfg,remote,local):
@@ -15,8 +15,8 @@ def validate_remote(payload):
         if str(uuid.UUID(u['id']))!=u['id'] or str(uuid.UUID(u['customer']))!=u['customer'] or type(u.get('expires')) is not int:raise ValueError('invalid credential')
     raw={k:payload[k] for k in ('port','enabled','users')}
     if 'wire' in payload:
-        if payload['wire'] not in ('vision','grpc','xhttp','trojan','vmess'):raise ValueError('Invalid profile')
-        if payload['wire']=='trojan' and not payload.get('reality') or payload['wire']=='vmess' and 'reality' in payload:raise ValueError('Invalid transport')
+        if payload['wire'] not in ('vision','grpc','xhttp','trojan','vmess','hy2'):raise ValueError('Invalid profile')
+        if payload['wire']=='trojan' and not payload.get('reality') or payload['wire'] in ('vmess','hy2') and 'reality' in payload:raise ValueError('Invalid transport')
         raw['wire']=payload['wire']
     if 'reality' in payload:raw['reality']=payload['reality']
     if payload.get('revision')!=hashlib.sha256(json.dumps(raw,sort_keys=True).encode()).hexdigest():raise ValueError('revision mismatch')
@@ -54,7 +54,7 @@ class Client:
         self.runtime='unknown';self.version=''
         self.url=url.rstrip('/')+'/api/node/'+str(uuid.UUID(ident));self.token=token
     def request(self,path,data=None):
-        headers={'Authorization':'Bearer '+self.token,'X-Hram-Profiles':'1','X-Hram-Protocols':'1'}
+        headers={'Authorization':'Bearer '+self.token,'X-Hram-Profiles':'1','X-Hram-Protocols':'1','X-Hram-Hysteria':'2'}
         raw=None
         if data is not None:headers['Content-Type']='application/json';raw=json.dumps(data).encode()
         with self.opener.open(urllib.request.Request(self.url+'/'+path,data=raw,headers=headers),timeout=10) as r:
@@ -149,25 +149,32 @@ def main():
     p=argparse.ArgumentParser(description='HramServers dedicated node agent')
     for name in ('panel','id','token-file','xray','state'):p.add_argument('--'+name,required=True)
     for name in ('cert','key','reality-file','ca','host','version'):p.add_argument('--'+name)
+    p.add_argument('--core',choices=['xray','hysteria'],default='xray')
     p.add_argument('--port',type=int)
     p.add_argument('--check',action='store_true')
     a=p.parse_args()
     if not a.reality_file and not (a.cert and a.key):p.error('TLS certificate and key required')
     client=Client(a.panel,a.id,Path(a.token_file).read_text().strip(),a.ca)
     client.version=a.version or ''
-    runner=Runner(a.xray,a.cert,a.key,a.state)
+    factory=Runner
+    if a.core=='hysteria':
+        from hysteria_agent import HysteriaRunner
+        factory=HysteriaRunner
+    runner=factory(a.xray,a.cert,a.key,a.state)
     if a.reality_file:runner.reality=json.loads(Path(a.reality_file).read_text())
     cached=None;last=0;rev='';error='';ready=False;verified=''
     try:
         while True:
             try:
                 current=client.config()
-                try:validate_local(current,a.host,a.port,runner.reality)
+                try:
+                    if (current.get('wire')=='hy2')!=(a.core=='hysteria'):raise ValueError('Core mismatch')
+                    validate_local(current,a.host,a.port,runner.reality)
                 except (ValueError,KeyError):
                     cached=None;runner.stop()
                     client.runtime='error'
-                    client.report('','Endpoint or transport mismatch')
-                    raise SystemExit('Endpoint or transport mismatch')
+                    client.report('','Endpoint, transport or core mismatch')
+                    raise SystemExit('Endpoint, transport or core mismatch')
                 cached=current;last=time.monotonic();error=''
             except urllib.error.HTTPError as e:
                 if e.code in (401,403):cached=None;runner.stop()
@@ -182,13 +189,17 @@ def main():
                     runner.apply(cached);rev=cached['revision']
                     client.runtime='running' if runner.proc and runner.proc.poll() is None else ('idle' if cached['enabled'] else 'disabled')
                 except Exception:
-                    runner.stop();rev='';error='Xray configuration or startup failed';client.runtime='error'
+                    runner.stop();rev='';error=a.core+' configuration or startup failed';client.runtime='error'
             else:
                 runner.stop();rev='';client.runtime='error'
             try:
                 runner.flush(client,rev,error)
                 if not ready and rev and not error:notify_ready();ready=True
             except Exception:
+                if a.core=='hysteria' and runner.fault:
+                    runner.stop();rev='';client.runtime='error'
+                    try:client.report('','Hysteria statistics unavailable')
+                    except Exception:pass
                 if not ready:raise SystemExit('Initial report failed')
             if not ready:raise SystemExit(error or 'No healthy configuration')
             time.sleep(15)

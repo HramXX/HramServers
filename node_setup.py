@@ -8,6 +8,9 @@ BASE=Path('/opt/hramnode')
 DATA=Path('/var/lib/hramnode')
 UNIT=Path('/etc/systemd/system/hramnode.service')
 USER='hramnode'
+HY2=dict(core='hysteria',version='2.14.2',size=25415840,binary='32c9acba1ac1f4b86b1d9b89934a0748064226cab228f06e351db62561f4d359')
+def core_for(cfg):
+    return 'hysteria' if cfg.get('wire')=='hy2' else 'xray'
 def need(condition,message):
     if not condition:raise ValueError(message)
 def run(*args,**kw):
@@ -24,10 +27,15 @@ def store(path,body,mode=0o600):
 def digest(data):
     return hashlib.sha256(data).hexdigest()
 def verify(data,sha,version):
-    need(re.fullmatch(r'\d+\.\d+\.\d+',version),'Invalid Xray version')
-    need(len(data)>0 and re.fullmatch('[0-9a-fA-F]{64}',sha) and secrets.compare_digest(digest(data),sha.lower()),'Xray SHA256 mismatch')
-def check_binary(path,sha,version):
+    need(re.fullmatch(r'\d+\.\d+\.\d+',version),'Invalid core version')
+    need(len(data)>0 and re.fullmatch('[0-9a-fA-F]{64}',sha) and secrets.compare_digest(digest(data),sha.lower()),'Core SHA256 mismatch')
+def check_binary(path,sha,version,core="xray"):
     verify(path.read_bytes(),sha,version)
+    if core=='hysteria':
+        if sys.platform=='linux':need(sha==HY2['binary'] and version==HY2['version'],'Unexpected Hysteria pin')
+        output=run(str(path),'version',capture_output=True).stdout
+        need(any(l.split()==[b'Version:',b'v'+version.encode()] for l in output.splitlines()),'Unexpected Hysteria version')
+        return
     line=run(str(path),'version',capture_output=True).stdout.splitlines()[0].split()
     need(line[:2]==[b'Xray',version.encode()],'Unexpected Xray version')
 def check_tls(cert,key,host,ca=None):
@@ -65,10 +73,13 @@ def authenticate(panel,ident,token,ca=None):
 def serve():
     cfg=json.loads((ROOT/'settings.json').read_bytes())
     creds=Path(os.environ['CREDENTIALS_DIRECTORY'])
-    binary=ROOT/('xray.exe' if os.name=='nt' else 'xray')
-    check_binary(binary,cfg['sha256'],cfg['version'])
+    core=cfg.get('core','xray')
+    need(core in ('xray','hysteria'),'Unknown core')
+    binary=ROOT/(core+'.exe' if os.name=='nt' else core)
+    check_binary(binary,cfg['sha256'],cfg['version'],core)
     mat=creds/'material'
     args=['node_agent.py','--panel',cfg['panel'],'--id',cfg['id'],'--token-file',str(creds/'token'),'--xray',str(binary),'--state',str(DATA),'--host',cfg['host'],'--port',str(cfg['port']),'--version',cfg['version']]
+    args+=['--core',core]
     if (ROOT/'panel-ca.pem').exists():args+=['--ca',str(ROOT/'panel-ca.pem')]
     if cfg['transport']=='reality':
         reality(json.loads(mat.read_bytes()))
@@ -133,15 +144,15 @@ def stage(dest,args,token,cfg,binary,material):
     secret=dest/'private';secret.mkdir(mode=0o700)
     store(secret/'token',token.encode())
     store(secret/'material',material)
-    store(dest/'xray',binary,0o755)
-    for name in ('node_setup.py','node_agent.py','LICENSE','THIRD_PARTY.txt','VERSION'):
+    store(dest/core_for(cfg),binary,0o755)
+    for name in ('node_setup.py','node_agent.py','hysteria_agent.py','LICENSE','THIRD_PARTY.txt','VERSION'):
         store(dest/name,(ROOT/name).read_bytes(),0o644)
     for src,name in [(args.ca,'panel-ca.pem'),(args.cert,'chain.pem'),(args.tls_ca,'tls-ca.pem')]:
         if src:
             content=Path(src).read_bytes()
             need(b'PRIVATE KEY' not in content and b'BEGIN CERTIFICATE' in content,'Public certificate required')
             store(dest/name,content,0o644)
-    settings=dict(panel=args.panel,id=args.id,port=cfg['port'],host=cfg['host'],version=args.version,sha256=args.sha256,transport='reality' if args.reality else 'tls')
+    settings=dict(core=core_for(cfg),panel=args.panel,id=args.id,port=cfg['port'],host=cfg['host'],version=args.version,sha256=args.sha256,transport='reality' if args.reality else 'tls')
     if getattr(args,'trust',None):settings['trust']=args.trust
     store(dest/'settings.json',json.dumps(settings).encode(),0o644)
 def read_token():
@@ -172,7 +183,13 @@ def install(a,auth=None):
         token=read_token()
         cfg=authenticate(a.panel,a.id,token,a.ca)
     else:token,cfg=auth
-    if first:
+    if core_for(cfg)=='hysteria':
+        need(a.sha256==HY2['binary'] and a.version==HY2['version'] and len(binary)==HY2['size'],'Unexpected Hysteria pin')
+        if first:
+            with socket.socket(socket.AF_INET,socket.SOCK_DGRAM) as sock:
+                try:sock.bind(('0.0.0.0',cfg['port']))
+                except OSError:raise SystemExit('UDP-порт занят. Проверьте ss -lunp.') from None
+    elif first:
         with socket.socket() as sock:
             sock.setsockopt(socket.SOL_SOCKET,socket.SO_REUSEADDR,1)
             try:sock.bind(('0.0.0.0',cfg['port']));sock.listen()
@@ -244,7 +261,7 @@ def main():
 if __name__=='__main__':
     try:main()
     except Exception as e:
-        if type(e)==ValueError and not isinstance(e,json.JSONDecodeError) and str(e) in ('Xray SHA256 mismatch','Unexpected Xray version','Malformed token','Private file permissions must be 0600 or stricter','Public key mismatch','HTTPS panel URL required','Endpoint mismatch','Profile mismatch','REALITY mismatch','Absolute path required','Run recover first','Unexpected service account','Service file changed'):
+        if type(e)==ValueError and not isinstance(e,json.JSONDecodeError) and str(e) in ('Core SHA256 mismatch','Unexpected Xray version','Unexpected Hysteria pin','Unexpected Hysteria version','Malformed token','Private file permissions must be 0600 or stricter','Public key mismatch','HTTPS panel URL required','Endpoint mismatch','Profile mismatch','REALITY mismatch','Absolute path required','Run recover first','Unexpected service account','Service file changed'):
             raise SystemExit(str(e))
         if isinstance(e,urllib.error.HTTPError):raise SystemExit('Panel HTTP '+str(e.code))
         raise SystemExit('Node operation failed: '+type(e).__name__)

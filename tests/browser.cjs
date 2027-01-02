@@ -72,8 +72,8 @@ await page.getByText(/Обработано/).first().waitFor()
 
 await page.getByRole('button',{name:'Добавить клиента'}).click();await page.locator('dialog input[name=name]').fill('QA '+Date.now());const name=await page.locator('dialog input[name=name]').inputValue();await page.locator('dialog select[name=plan]').selectOption({label:'Plus'});await shot('new-customer');await page.locator('dialog button[type=submit]').click();await page.getByText(name,{exact:true}).waitFor();await page.getByRole('textbox',{name:'Поиск'}).fill(name);assert.equal(await page.locator('tbody tr').count(),1);
 await page.locator('.pick').check();await page.getByText('С выбранными').click();await page.locator('dialog select[name=op]').selectOption('team');await page.locator('dialog input[name=team]').fill('qa-group');await page.locator('dialog button[type=submit]').click();await page.getByText(/qa-group/).waitFor();
-await page.getByRole('button',{name:'Открыть'}).click();await page.getByRole('heading',{name,exact:true}).waitFor();await shot('customer-detail');await page.getByRole('button',{name:'Ссылка подписки'}).click();await page.locator("img.qr").waitFor();let url=await page.locator('dialog .token').first().innerText();assert.ok(url.startsWith(base+'/s/'));let response=await ctx.request.get(url);assert.equal(response.status(),200);assert.ok(Buffer.from(await response.text(),'base64').toString().includes('vless://'));const portal=await page.getByRole('link',{name:'Открыть страницу клиента'}).getAttribute('href');const customerTab=await ctx.newPage();customerTab.on('pageerror',e=>errors.push(e.message));await customerTab.goto(portal);await customerTab.getByRole('heading',{name:'Ваш персональный доступ'}).waitFor();await customerTab.getByRole('button',{name:'Копировать подписку'}).waitFor();assert.equal(await customerTab.locator('.portal-node').count(),5);for(const label of ['Vision','XHTTP','gRPC','Trojan','VMess'])assert.ok((await customerTab.locator('.portal-node p').allInnerTexts()).some(t=>t.includes(label)),label)
-await customerTab.locator('img.qr').waitFor();await customerTab.getByText('Код приглашения').waitFor();await capture(customerTab,'portal');await customerTab.setViewportSize({width:390,height:844});await capture(customerTab,'mobile-portal');for(const [fmt,count] of [['sing-box',4],['xray',5],['mihomo',5]]){
+await page.getByRole('button',{name:'Открыть'}).click();await page.getByRole('heading',{name,exact:true}).waitFor();await shot('customer-detail');await page.getByRole('button',{name:'Ссылка подписки'}).click();await page.locator("img.qr").waitFor();let url=await page.locator('dialog .token').first().innerText();assert.ok(url.startsWith(base+'/s/'));let response=await ctx.request.get(url);assert.equal(response.status(),200);assert.ok(Buffer.from(await response.text(),'base64').toString().includes('vless://'));const portal=await page.getByRole('link',{name:'Открыть страницу клиента'}).getAttribute('href');const customerTab=await ctx.newPage();customerTab.on('pageerror',e=>errors.push(e.message));await customerTab.goto(portal);await customerTab.getByRole('heading',{name:'Ваш персональный доступ'}).waitFor();await customerTab.getByRole('button',{name:'Копировать подписку'}).waitFor();assert.equal(await customerTab.locator('.portal-node').count(),6);for(const label of ['Vision','XHTTP','gRPC','Trojan','VMess','Hysteria2'])assert.ok((await customerTab.locator('.portal-node p').allInnerTexts()).some(t=>t.includes(label)),label)
+await customerTab.locator('img.qr').waitFor();await customerTab.getByText('Код приглашения').waitFor();await capture(customerTab,'portal');await customerTab.setViewportSize({width:390,height:844});await capture(customerTab,'mobile-portal');for(const [fmt,count] of [['sing-box',5],['xray',5],['mihomo',6]]){
  const selector=customerTab.locator('#client-format')
  assert.equal(await selector.count(),1)
  await selector.selectOption(fmt)
@@ -106,7 +106,7 @@ await shot('nodes-empty')
 await page.locator('select[data-list=nodes][data-field=state]').selectOption('')
 await page.locator('select[data-list=nodes][data-field=order]').selectOption('-name')
 assert.match(await page.locator('#list-nodes h3').first().innerText(),/West/)
-for(const mode of ['trojan','vmess']){
+for(const mode of ['trojan','vmess','hy2']){
  await page.getByRole('button',{name:'Добавить узел'}).click()
  const form=page.locator('#window-form')
  await form.locator('select[name=wire]').selectOption(mode)
@@ -116,7 +116,11 @@ for(const mode of ['trojan','vmess']){
  await page.locator('dialog button[type=submit]').click()
  await page.getByRole('heading',{name:'Токен нового узла'}).waitFor()
  await page.getByRole('button',{name:'К инструкции',exact:true}).click()
- await page.locator('#join').getByText(mode==='trojan'?/Trojan.*REALITY/:/VMess.*TLS/).first().waitFor()
+ await page.locator('#join').getByText(mode==='trojan'?/Trojan.*REALITY/:mode==='hy2'?/Hysteria2.*UDP.*TLS/:/VMess.*TLS/).first().waitFor()
+ if(mode==='hy2'){
+  assert.ok((await page.locator('#join').innerText()).includes('apernet/hysteria'))
+  await shot('hy2-join')
+ }
  await page.keyboard.press('Escape')
  await page.locator('dialog[open]').waitFor({state:'hidden'})
 }
@@ -128,10 +132,10 @@ await page.locator('dialog [name=sni]').fill('target.example')
 assert.match(await page.locator('#gen-cmd').innerText(),/ generate target.example$/)
 await shot('node-reality')
 await page.locator('dialog select[name=transport]').selectOption('tls')
-for(const wire of ['trojan','vmess','grpc','xhttp','tcp','vision']){
+for(const wire of ['trojan','hy2','vmess','grpc','xhttp','tcp','vision']){
  await page.locator('dialog select[name=wire]').selectOption(wire)
  assert.equal(await page.locator('dialog select[name=wire]').inputValue(),wire)
- if(wire==='trojan'||wire==='vmess'){
+ if(wire==='trojan'||wire==='vmess'||wire==='hy2'){
   assert.equal(await page.locator('dialog select[name=transport]').inputValue(),wire==='trojan'?'reality':'tls')
   assert.equal(await page.locator('#reality-inputs').isVisible(),wire==='trojan')
   await shot('wizard-'+wire)
