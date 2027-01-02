@@ -18,6 +18,10 @@ def transfer(source,target,login,password):
             c.execute('DELETE FROM viewers')
             c.execute('DELETE FROM api_keys')
             c.execute('DELETE FROM web_sessions')
+            # A replacement owner reuses the fixed subject 'owner'.
+            c.execute('PRAGMA secure_delete=ON')
+            for table in ('mfa_pending','mfa_challenges','mfa_limits','mfa_codes','mfa'):
+                c.execute('DELETE FROM '+table)
             c.execute('DELETE FROM admin')
             s.audit(c,'Offline migration','Administrator replaced')
         s.init(login,password)

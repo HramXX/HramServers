@@ -212,3 +212,9 @@ input:not([type=checkbox]),textarea,select{font-size:16px}
 .access-guide section{border-top:1px solid var(--line);padding:18px;display:grid;grid-template-columns:minmax(0,1fr);gap:12px;line-height:1.55}
 .access-guide section p{color:#bdc5cc;margin:0;max-width:82ch}
 .access-guide pre{white-space:pre-wrap;overflow-wrap:anywhere;margin:0}
+
+.mfa-session{display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px;padding:12px 0;border-top:1px solid #374149}
+.mfa-session small{display:block;line-height:1.65;margin-top:5px}
+.mfa-qr{width:min(225px,100%);margin:auto}
+#mfa-secret,#recovery{font-size:clamp(10px,3vw,14px);line-height:1.8;overflow-wrap:anywhere;white-space:pre-wrap;user-select:all}
+@media(max-width:520px){.topright strong{display:none}.topright{gap:4px}}

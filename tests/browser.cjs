@@ -304,5 +304,34 @@ for(const tab of ['Клиенты','Сеть','Тарифы','Финансы','�
  assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),tab)
 }
 await page.getByRole('button',{name:'Обзор',exact:true}).click();await page.getByRole('heading',{name:'Операционный центр'}).waitFor();await shot('mobile');assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));await page.getByRole('button',{name:'Новый клиент'}).click();await shot('mobile-dialog');await page.locator('dialog .window-footer [data-action=close]').click();
-await page.getByRole('button',{name:'Выход'}).click();await page.getByRole('heading',{name:'Вход в панель'}).waitFor();await shot('mobile-login');assert.deepEqual(errors,[]);await browser.close();console.log('PASS: login error and success; 8 pages, staff, access, API rotation and revocation; customer create, search, renew, suspend, revoke, delete; node create/token/disable/delete; mobile width and dialog; logout; zero page errors.');})().catch(e=>{console.error(e);process.exit(1)});
+{
+ const btn=name=>page.getByRole('button',{name,exact:true})
+ const logout=async()=>{await btn('Выход').click();await page.getByRole('heading',{name:'Вход в панель'}).waitFor()}
+ await btn('Безопасность входа').click()
+ await btn('Настроить TOTP').click()
+ await page.locator('dialog [name=password]').fill(process.env.GRID_PASSWORD)
+ await btn('Продолжить').click()
+ const secret=await page.locator('#mfa-secret').innerText()
+ assert(await page.locator('.mfa-qr').evaluate(img=>img.src.startsWith('data:image/')&&img.naturalWidth>0))
+ const bits=[...secret].map(x=>'ABCDEFGHIJKLMNOPQRSTUVWXYZ234567'.indexOf(x).toString(2).padStart(5,'0')).join('')
+ const key=Buffer.from(bits.match(/.{8}/g).map(b=>parseInt(b,2)))
+ const counter=Buffer.alloc(8);counter.writeBigUInt64BE(BigInt(Math.floor(Date.now()/30000)))
+ const mac=require('node:crypto').createHmac('sha1',key).update(counter).digest()
+ await page.locator('dialog [name=code]').fill(String((mac.readUInt32BE(mac[19]&15)&0x7fffffff)%1000000).padStart(6,'0'))
+ await btn('Подтвердить').click()
+ const codes=(await page.locator('#recovery').innerText()).trim().split(/\s+/)
+ assert.equal(codes.length,10)
+ assert(await page.locator('dialog').evaluate(d=>d.scrollWidth<=d.clientWidth+1))
+ await page.keyboard.press('Escape');await logout();await shot('mobile-login')
+ await page.locator('[name=login]').fill('qa')
+ await page.locator('[name=password]').fill(process.env.GRID_PASSWORD)
+ await btn('Войти').click()
+ await page.locator('#login-form [name=code]').fill(codes[0])
+ await btn('Войти').click()
+ await btn('Безопасность входа').click()
+ await page.getByText('Осталось резервных кодов · 9').waitFor()
+ await page.keyboard.press('Escape');await logout()
+ console.log('PASS mobile TOTP setup + recovery login')
+}
+assert.deepEqual(errors,[]);await browser.close();console.log('PASS: login error and success; 8 pages, staff, access, API rotation and revocation; customer create, search, renew, suspend, revoke, delete; node create/token/disable/delete; mobile width and dialog; logout; zero page errors.');})().catch(e=>{console.error(e);process.exit(1)});
 

@@ -295,7 +295,7 @@ function accessAction(op,id){
   if(!el.checked&&el.value==='nodes.write')check('nodes.secret',false)
  }
 }
-function render(){if(!S)return;if(!sectionAllowed(page))page='dashboard';document.title=meta[page][1]+' · HramServers';let views={access:accessScreen,dashboard:S.me.role==='owner'?dashboard:staffHome,customers,nodes,plans,ledger,audit:()=>head(meta.audit[2],meta.audit[3],button('Обновить','refresh','','refresh'))+block('Последние 200 операций','Действия в базе данных',events(S.audit)),settings};root.innerHTML='<div class="shell"><aside class="rail"><a class="brand" href="/" aria-label="HramServers"><img src="/icon.svg" alt=""><strong>HramServers</strong></a>'+Object.entries(meta).filter(([k])=>sectionAllowed(k)).map(([k,v])=>'<button class="'+(k===page?'active':'')+'" data-action="nav:'+k+'" aria-label="'+v[1]+'" '+(page===k?'aria-current="page"':'')+'>'+ico(v[0])+'<span>'+v[1]+'</span></button>').join('')+'<div class="space"></div><button data-action="logout" aria-label="Выход">'+ico('logout')+'<span>Выход</span></button></aside><div class="workspace"><header class="topbar"><div><div class="brandtext">'+esc(S.settings.company)+'</div><div class="edition">Control Grid / '+esc(S.version)+'</div></div><div class="topright"><span class="sync">Снимок · '+time(S.time)+'</span><strong>'+esc(S.me.login)+'</strong><div class="avatar" title="Роль">'+esc(S.me.login.slice(0,2).toUpperCase())+'</div></div></header><div class="content">'+(page==='dashboard'?alerts():'')+views[page]()+'</div></div></div>'
+function render(){if(!S)return;if(!sectionAllowed(page))page='dashboard';document.title=meta[page][1]+' · HramServers';let views={access:accessScreen,dashboard:S.me.role==='owner'?dashboard:staffHome,customers,nodes,plans,ledger,audit:()=>head(meta.audit[2],meta.audit[3],button('Обновить','refresh','','refresh'))+block('Последние 200 операций','Действия в базе данных',events(S.audit)),settings};root.innerHTML='<div class="shell"><aside class="rail"><a class="brand" href="/" aria-label="HramServers"><img src="/icon.svg" alt=""><strong>HramServers</strong></a>'+Object.entries(meta).filter(([k])=>sectionAllowed(k)).map(([k,v])=>'<button class="'+(k===page?'active':'')+'" data-action="nav:'+k+'" aria-label="'+v[1]+'" '+(page===k?'aria-current="page"':'')+'>'+ico(v[0])+'<span>'+v[1]+'</span></button>').join('')+'<div class="space"></div><button data-action="logout" aria-label="Выход">'+ico('logout')+'<span>Выход</span></button></aside><div class="workspace"><header class="topbar"><div><div class="brandtext">'+esc(S.settings.company)+'</div><div class="edition">Control Grid / '+esc(S.version)+'</div></div><div class="topright"><span class="sync">Снимок · '+time(S.time)+'</span><strong>'+esc(S.me.login)+'</strong><button type="button" data-mfa="open" aria-label="Безопасность входа" title="Безопасность входа" class="btn icon"><svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><path d="M12 2 4 5v6q0 7 8 11 8-4 8-11V5Z"/><path d="m8 11 3 3 5-5"/></svg></button></div></header><div class="content">'+(page==='dashboard'?alerts():'')+views[page]()+'</div></div></div>'
  root.querySelector('.edition').textContent='Control Grid / '+S.version+' · '+roleLabels[S.me.role]
 }
 function login(){if(dlg.open)dlg.close();page='dashboard';filter='all';query='';S=null;clearInterval(refreshTimer);drafts.clear();for(const key in lists)delete lists[key];root.innerHTML='<section class="login-layout"><div class="login-card"><form id="login-form" class="login-form"><a class="brand" href="/"><img src="/icon.svg" alt="">HramServers</a><div><h2>Вход в панель</h2><p>Управление сетью и подписками</p></div>'+field('Логин','login','','text',true,'username')+field('Пароль','password','','password',true,'current-password')+'<button class="btn primary" type="submit">Войти '+ico('arrow')+'</button><div id="login-error"></div></form></div></section>'}
@@ -374,7 +374,7 @@ async function handle(a){const [k,e,id]=a.split(':');if(!allowedAction(a))return
 }else if(k==='nav'){for(const key in lists)delete lists[key];page=e;filter='all';query='';render();window.scrollTo(0,0)}else if(k==='clients'){delete lists.customers;page='customers';filter=e;query='';render();window.scrollTo(0,0)}else if(k==='filter'){filter=e;render()}else if(k==='close')dlg.close();else if(k==='refresh'){await load();notify('Данные обновлены')}else if(k==='logout'){await api('/api/logout',{});login()}else if(k==='create')edit(e);else if(k==='edit')edit(e,id);else if(k==='detail')detail(e,id);else if(k==='copy-secret'){await navigator.clipboard.writeText(secretValue);notify('Скопировано')}else if(k==='subscription'){const v=await api('/api/customers/'+id+'/subscription');showWindow('Персональная подписка','<p class="hint">Ссылка даёт доступ к конфигурации действующей подписки. Храните её в секрете.</p><div class="token">'+esc(v.url)+'</div><div class="actions">'+button('Копировать подписку','copy-secret','primary','copy')+'</div><p class="hint">Страница клиента:</p><div class="token">'+esc(v.portal)+'</div><a class="btn" href="'+esc(v.portal)+'" target="_blank" rel="noopener noreferrer">Открыть страницу клиента</a>');secretValue=v.url;const qr=qrcode(0,'M');qr.addData(v.url);qr.make();const img=new Image();img.alt='QR подписки';img.src=qr.createDataURL(5,20);img.className='qr';dlg.querySelector('.token').after(img)}else if(k==='renew'){const x=get(e,id),p=S.plans.find(t=>t.id===x.plan);showWindow('Продлить доступ',field('Дней продления','days',p?.days||30,'number'),async f=>{await api('/api/'+e+'/'+id+'/renew',{days:Number(f.elements.days.value)});await load();dlg.close();notify('Срок продлён')},'Продлить')}else if(k==='toggle')confirmAction('Изменить доступ','Состояние изменится после следующей синхронизации агента.',e,id,k);else if(k==='rotate')confirmAction('Заменить секретные ключи',e==='nodes'&&S.nodes.some(x=>x.id===id&&['pq','ss2022'].includes(x.wire))?'Сменятся токен узла, ключ сервера и ключи всех клиентов этого узла. Повторите подключение и обновите подписки.':'Старые ключи перестанут действовать. Узлы применят изменения после синхронизации.',e,id,k);else if(k==='delete')confirmAction('Удаление записи','Запись будет удалена. Связанные платежи остаются в журнале.',e,id,k)}
 document.addEventListener('click',async ev=>{const b=ev.target.closest('[data-action]');if(!b)return;ev.preventDefault();try{await handle(b.dataset.action)}catch(e){notify(e.message)}});
 document.addEventListener('input',ev=>{if(ev.target.id==='search'){query=ev.target.value;document.querySelector('#rows').innerHTML=customerRows()}});
-document.addEventListener('submit',async ev=>{ev.preventDefault();const f=ev.target,submit=f.querySelector('button[type=submit]');if(submit)submit.disabled=true;let errorId='window-error';try{if(f.id==='login-form'){errorId='login-error';await api('/api/login',Object.fromEntries(new FormData(f)));await load();startRefresh()}else if(f.id==='settings-form'){errorId='settings-error';await api('/api/settings',Object.fromEntries(new FormData(f)));await load();notify('Сохранено')}else if(f.id==='window-form'&&dialogSubmit)await dialogSubmit(f)}catch(e){const target=document.getElementById(errorId);if(target){target.innerHTML='<div class="error" role="alert">'+esc(e.message)+'</div>';target.scrollIntoView({block:'nearest'})}else notify(e.message)}finally{if(submit)submit.disabled=false}});
+document.addEventListener('submit',async ev=>{ev.preventDefault();const f=ev.target,submit=f.querySelector('button[type=submit]');if(submit)submit.disabled=true;let errorId='window-error';try{if(f.id==='login-form'){errorId='login-error';await signIn(f)}else if(f.id==='settings-form'){errorId='settings-error';await api('/api/settings',Object.fromEntries(new FormData(f)));await load();notify('Сохранено')}else if(f.id==='window-form'&&dialogSubmit)await dialogSubmit(f)}catch(e){const target=document.getElementById(errorId);if(target){target.innerHTML='<div class="error" role="alert">'+esc(e.message)+'</div>';target.scrollIntoView({block:'nearest'})}else notify(e.message)}finally{if(submit)submit.disabled=false}});
 dlg.addEventListener('close',()=>{secretValue='';dialogSubmit=null;wc.replaceChildren()});
 let lastActivity=0
 function userActivity(){
@@ -428,4 +428,52 @@ document.addEventListener('click',async event=>{
   box.innerHTML='<p>'+esc(doc.info.description)+'</p><pre>GET /api/customers HTTP/1.1\nHost: panel.example.invalid\nAuthorization: Bearer &lt;TOKEN&gt;</pre><a class="btn" href="/api/openapi.json" download="openapi.json">Скачать OpenAPI JSON</a><input type="search" aria-label="Поиск маршрута" placeholder="Метод, путь или право">'+rows.join('')
   box.querySelector('input').oninput=e=>box.querySelectorAll('details').forEach(d=>d.hidden=!d.textContent.toLowerCase().includes(e.target.value.trim().toLowerCase()))
  }catch{box.textContent='Не удалось загрузить документацию. Проверьте права и откройте API заново.'}
+})
+
+async function signIn(f){
+ const data=Object.fromEntries(new FormData(f)),challenge=f.dataset.challenge
+ const result=challenge?await api('/api/login/mfa',{challenge,code:data.code}):await api('/api/login',data)
+ if(!result.challenge){await load();startRefresh();return}
+ f.dataset.challenge=result.challenge
+ f.innerHTML='<div><h2>Подтвердите вход</h2><p>За две минуты введите новый код приложения или один резервный код.</p></div>'+field('Код входа','code','','text',true,'one-time-code')+'<button class="btn primary" type="submit">Войти</button><a href="/">Начать заново</a><div id="login-error" role="alert"></div>'
+ f.elements.code.focus()
+}
+const securityTitle='Безопасность входа'
+function factorButton(op,label,id=''){
+ return '<button type="button" class="btn" data-mfa="'+op+'" data-session="'+esc(id)+'">'+label+'</button>'
+}
+async function securityPanel(){
+ const state=await api('/api/mfa')
+ if(!S)return
+ const actions=state.enabled?factorButton('regenerate','Заменить коды')+factorButton('disable','Отключить TOTP'):factorButton('begin','Настроить TOTP')
+ const sessions=state.sessions.map(s=>'<div class="mfa-session"><div><strong>'+(s.id===state.current?'Этот сеанс':'Другой сеанс')+'</strong><small>Вход '+new Date(s.created*1000).toLocaleString('ru-RU')+'<br>Активность '+new Date(s.seen*1000).toLocaleString('ru-RU')+'</small></div>'+(s.id===state.current?'':factorButton('revoke','Завершить',s.id))+'</div>').join('')
+ showWindow(securityTitle,'<div class="stack"><strong>'+esc(S.me.login)+' · '+(state.enabled?'TOTP включён':'Только пароль')+'</strong><p class="hint">'+(state.enabled?'Осталось резервных кодов · '+state.remaining:'Добавьте второй шаг входа с приложением-аутентификатором.')+'</p><div class="actions">'+actions+'</div><h3>Активные сеансы</h3>'+sessions+'</div>')
+}
+function factorForm(op,setup=''){
+ const titles={begin:'Настроить TOTP',confirm:'Подключить приложение',disable:'Отключить TOTP',regenerate:'Заменить коды'}
+ const password=field('Текущий пароль','password','','password',true,'current-password')
+ const pin=field('Новый код приложения','code','','text',true,'one-time-code').replace('<input ','<input inputmode="numeric" maxlength="6" pattern="[0-9]{6}" ')
+ const note=op==='begin'?'Подтвердите пароль, чтобы получить QR-код.':(op==='disable'?'Вход останется только по паролю. ':op==='regenerate'?'Прежние резервные коды перестанут работать. ':'')+'Другие сеансы завершатся.'
+ showWindow(titles[op],'<div class="stack">'+setup+'<p class="hint">'+note+'</p>'+(op==='confirm'?'':password)+(op==='begin'?'':pin)+'</div>',async f=>{
+   const r=await api('/api/mfa',{op,...Object.fromEntries(new FormData(f))})
+   if(!dlg.open||!f.isConnected)return
+   if(op==='begin'){
+     const qr=qrcode(0,'M')
+     qr.addData('otpauth://totp/HramServers:'+encodeURIComponent(S.me.login)+'?secret='+r.secret+'&issuer=HramServers&algorithm=SHA1&digits=6&period=30')
+     qr.make()
+     factorForm('confirm','<p>Сканируйте QR в приложении или введите ключ вручную. Подтвердите за 5 минут.</p><img alt="QR TOTP" class="mfa-qr" src="'+qr.createDataURL(5,20)+'"><code class="token" id="mfa-secret">'+esc(r.secret)+'</code>')
+   }else if(r.codes){
+     showWindow('Резервные коды','<p>Сохраните отдельно от пароля. Каждый код действует один раз. После закрытия окна список исчезнет.</p><pre class="token" id="recovery">'+r.codes.map(esc).join('\n')+'</pre>')
+   }else{await securityPanel();notify('TOTP отключён')}
+ },op==='begin'?'Продолжить':'Подтвердить')
+}
+document.addEventListener('click',async e=>{
+ const target=e.target.closest('[data-mfa]')
+ if(!target)return
+ const op=target.dataset.mfa
+ try{
+  if(op==='open')await securityPanel()
+  else if(op==='revoke'){await api('/api/mfa',{op,id:target.dataset.session});await securityPanel()}
+  else factorForm(op)
+ }catch(error){const el=document.getElementById('window-error');if(el)el.textContent=error.message;else notify(error.message)}
 })

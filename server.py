@@ -1,5 +1,5 @@
 """HramServers control plane. Independent implementation; Python standard library."""
-import billing,access
+import billing,access,mfa
 import argparse, base64, datetime as dt, hashlib, hmac, http.cookies, http.server, json, os, re, secrets, sqlite3, time, urllib.parse, uuid
 from pathlib import Path
 from contextlib import contextmanager
@@ -58,12 +58,14 @@ class Store:
         self.path=path
         self.lab_key=lab_key
         fresh=not Path(path).exists()
+        if fresh and os.name=='posix':
+            os.close(os.open(path,os.O_CREAT|os.O_EXCL|os.O_WRONLY,0o600))
         if lab_key and not fresh:
             with self.db() as c:
                 if not c.execute("SELECT 1 FROM sqlite_master WHERE name='commerce'").fetchone():raise billing.Fault(403,'Только новая тестовая БД')
                 billing.bind(c,lab_key,False)
         with self.db() as c:
-            c.executescript(SCHEMA+access.SCHEMA+billing.SCHEMA)
+            c.executescript(SCHEMA+access.SCHEMA+billing.SCHEMA+mfa.SCHEMA)
             c.execute("BEGIN IMMEDIATE")
             billing.bind(c,lab_key,fresh)
             access.migrate(c)
@@ -393,10 +395,10 @@ class HTTP(http.server.BaseHTTPRequestHandler):
         b=json.loads(self.rfile.read(n))
         if not isinstance(b,dict):raise ValueError('Ожидается объект JSON')
         return b
-    def session(self):
+    def session(self,name='hram_session'):
         try:
             ck=http.cookies.SimpleCookie(self.headers.get('Cookie',''))
-            return ck['hram_session'].value
+            return ck[name].value
         except (KeyError,http.cookies.CookieError):return ''
     def browser_post(self):
         if self.headers.get('X-Hram-Request')!='1':return False
@@ -476,6 +478,14 @@ class HTTP(http.server.BaseHTTPRequestHandler):
         header=self.headers.get('Authorization')
         if header is not None and not re.fullmatch('Bearer hsk_[a-zA-Z0-9_-]{43}',header):raise access.Unauthorized()
         if method=='POST' and header is None and not self.browser_post():raise access.Forbidden()
+        if method=='POST' and path=='/api/login/mfa':
+            if header:raise access.Forbidden()
+            b=self.body();t=token()
+            with s.db() as c:
+                c.execute('BEGIN IMMEDIATE')
+                status,result=mfa.finish(c,b,self.server.instance,self.session('hram_pre'),t,s.audit)
+            if status!=200:return self.respond(status,result)
+            return self.signed_in(t)
         if method=='POST' and path=='/api/login':
             if header:raise access.Forbidden()
             b=self.body()
@@ -492,16 +502,29 @@ class HTTP(http.server.BaseHTTPRequestHandler):
             with s.db() as c:
                 c.execute('BEGIN IMMEDIATE')
                 if access.account(c,a['login'])!=a:raise access.Unauthorized()
-                access.issue_session(c,a,t)
-                s.audit(c,'Вход','Веб-сессия',a['role']+'/'+a['login']+' #'+a['uid'])
-            return self.respond(200,{'ok':True},headers={'Set-Cookie':'hram_session='+t+'; HttpOnly; SameSite=Strict; Path=/; Max-Age=43200'+('; Secure' if self.server.origin else '')})
+                binding=token()
+                pending=mfa.challenge(c,a,self.server.instance,binding)
+                if not pending:
+                    access.issue_session(c,a,t)
+                    s.audit(c,'Вход','Веб-сессия',a['role']+'/'+a['login']+' #'+a['uid'])
+            if pending:
+                if pending[0]!=202:return self.respond(*pending)
+                return self.respond(*pending,headers={'Set-Cookie':'hram_pre='+binding+'; HttpOnly; SameSite=Strict; Path=/api/login/mfa; Max-Age=120'+('; Secure' if self.server.origin else '')})
+            return self.signed_in(t)
         raw=header[7:] if header else self.session()
         if not raw:raise access.Unauthorized()
         with s.db() as c:p=access.resolve(c,digest(raw),bool(header),refresh=path not in ('/api/state','/api/session'))
         marker=access.current.set(p)
         try:return self.protected(method,path,s,p)
         finally:access.current.reset(marker)
+    def signed_in(self,t):
+        return self.respond(200,{'ok':True},headers={'Set-Cookie':'hram_session='+t+'; HttpOnly; SameSite=Strict; Path=/; Max-Age=43200'+('; Secure' if self.server.origin else '')})
     def protected(self,method,path,s,p):
+        if path=='/api/mfa' and method in ('GET','POST'):
+            if p.role=='api':raise access.Forbidden()
+            body=self.body() if method=='POST' else None
+            with s.db() as c:result=mfa.manage(c,p,body,s.audit,password_hash)
+            return self.respond(*result)
         if method=='GET' and path=='/api/openapi.json':
             return self.respond(200,access.openapi(p,VERSION))
         if (path=='/api/session' and method=='GET') or (path=='/api/activity' and method=='POST'):

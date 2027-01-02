@@ -149,6 +149,9 @@ def manage(c,p,b,audit,password_hash):
             else:c.execute('UPDATE staff SET role=?,scopes=? WHERE uid=?',(role,scopes,ident))
         elif op=='remove':c.execute('DELETE FROM viewers WHERE login=?',(login,))
         elif op in ('disable','enable'):c.execute('UPDATE staff SET enabled=? WHERE uid=?',(int(op=='enable'),ident))
+        if op=='signout':
+            c.execute('DELETE FROM mfa_challenges WHERE subject=?',(ident,))
+            c.execute('DELETE FROM mfa_pending WHERE subject=?',(ident,))
         c.execute('DELETE FROM web_sessions WHERE subject=?',(ident,))
         audit(c,'Сотрудник · '+op,login+' #'+ident)
         return dict(id=ident)
