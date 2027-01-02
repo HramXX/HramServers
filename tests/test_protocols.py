@@ -8,6 +8,34 @@ class Protocols(unittest.TestCase):
     setUp=base.Integration.setUp
     tearDown=base.Integration.tearDown
     req=base.Integration.req
+    def test_pq(self):
+        s=self.store
+        s.change('customers',None,dict(name='A',enabled=True,expires=server.now()+5000))
+        with s.db() as c:secret=c.execute('SELECT secret FROM customers').fetchone()[0]
+        args=dict(name='PQ',host='pq.example',region='Lab',port=8443,enabled=True,wire='pq',transport='tls')
+        n=s.change('nodes',None,args)
+        with self.assertRaises(ValueError):s.change('nodes',n['id'],dict(args,transport='reality'))
+        with self.assertRaises(ValueError):s.change('nodes',n['id'],dict(args,wire='tcp'))
+        import node_setup
+        with self.assertRaises(ValueError):node_setup.pq_pin('xray','26.12.31','0'*64)
+        self.assertFalse(s.subscription(secret)['links'])
+        path='/api/node/'+n['id']+'/config'
+        h={'Authorization':'Bearer '+n['token'],'X-Hram-Profiles':'1'}
+        self.req(path,headers=h,expect=403)
+        h['X-Hram-PQ']='1'
+        cfg=node_agent.validate_remote(self.req(path,headers=h))
+        with self.assertRaises(ValueError):node_agent.render_config(cfg,'cert','key',server.now())
+        report=dict(revision=cfg['revision'],runtime='running',binary='26.12.31',pq=secrets.token_urlsafe(1184))
+        self.req(path[:-6]+'report',dict(report,pq=secrets.token_urlsafe(64)),headers=h,expect=400)
+        self.req(path[:-6]+'report',report,headers=h)
+        self.assertNotIn(report['pq'],str(s.report()))
+        data=server.Store(s.path).subscription(secret)
+        self.assertIn('mlkem768x25519plus.native.1rtt.',data['links'][0])
+        for fmt in ('sing-box','mihomo'):self.assertIsNone(client_formats.generate(data,fmt))
+        self.req(path[:-6]+'report',dict(report,pq=secrets.token_urlsafe(1184)),headers=h,expect=400)
+        s.action('nodes',n['id'],'rotate',{})
+        self.assertFalse(s.subscription(secret)['links'])
+
     def test_ss2022(self):
         s=self.store
         u=s.change('customers',None,dict(name='QA',enabled=True,expires=server.now()+5000))['id']

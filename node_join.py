@@ -128,7 +128,7 @@ def enroll(a,trust):
     binary=obtain(pin,cur)
     meter=obtain(ns.HY2,cur) if pin==ns.SING else None
     fields=dict(core=ns.core_for(cfg),trust=trust,host=cfg['host'],port=cfg['port'],version=a.version,sha256=a.sha256)
-    fields['transport']='aead' if cfg.get('wire')=='ss2022' else 'reality' if cfg.get('reality') else 'tls'
+    fields['transport']='pq' if cfg.get('wire')=='pq' else 'aead' if cfg.get('wire')=='ss2022' else 'reality' if cfg.get('reality') else 'tls'
     if cur and matches(cur,fields,token,binary):
         files=[(a.reality or a.key,'private/material'),(a.cert,'chain.pem'),(a.ca,'panel-ca.pem'),(a.tls_ca,'tls-ca.pem')]
         if cfg.get('wire')=='ss2022':files=files[1:]

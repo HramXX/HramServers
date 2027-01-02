@@ -26,6 +26,11 @@ with tempfile.TemporaryDirectory() as d:
         s.change('nodes',None,dict(name='TUIC 01',host='tuic.example.invalid',port=443,region='QA',enabled=True,wire='tuic'))
         s.change('nodes',None,dict(name='AnyTLS 01',host='existing-anytls.example.invalid',port=8443,region='QA',enabled=True,wire='anytls'))
         s.change('nodes',None,dict(name='Secure 01',host='existing-ss.example.invalid',port=8443,region='QA',enabled=True,wire='ss2022',transport='aead'))
+        pq=s.change('nodes',None,dict(name='PQ lab',host='existing-pq.example.invalid',port=8443,region='QA',enabled=True,wire='pq',transport='tls'))
+        # Synthetic public field only. Actual key generation and TLS traffic are in pq_loopback.
+        s.node_sync(pq['id'],pq['token'],dict(binary='26.12.31',runtime='idle',pq=secrets.token_urlsafe(1184)))
+        # Leave the node offline so the empty online filter is deterministic.
+        with s.db() as c:c.execute('UPDATE nodes SET heartbeat=0 WHERE id=?',(pq['id'],))
     populate()
     import release,zipfile
     signing=Path(d)/'ephemeral'

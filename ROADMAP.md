@@ -14,8 +14,9 @@
 | TUIC v5 | RC.15 · sing-box 1.14.13 и локальная Hysteria для персонального учёта, TLS/UDP и два экспорта | Windows и Ubuntu, native join, UDP, квоты и fail-closed. Второй VPS и оценка нагрузки открыты |
 | AnyTLS | RC.16 · TCP/TLS 1.3, UDP-over-TCP, локальный персональный учёт | Windows и Ubuntu, native join, TCP/UDP, квоты и fail-closed. Второй VPS и оценка нагрузки открыты |
 | Shadowsocks-2022 | RC.19 · Xray multi-user AEAD AES-128, один порт TCP/UDP, прямой персональный учёт | Windows и Ubuntu, три экспорта, native join RC.18 с неизменным кодом, квоты, отказ и ротация. Второй VPS и нагрузка открыты |
-| Другие протоколы | Дополнительные профили пока отсутствуют | Не проверены VLESS PQ, TrustTunnel, ShadowQUIC, Mieru, Sudoku и Snell. Каждый требует отдельной проверки квот и отзыва |
-| Приложения | RC.12 · VLESS, QR, Xray JSON, sing-box JSON без XHTTP, mihomo YAML | RC.19: RC.18 неизменный рабочий код 28/28 прежних сочетаний + по два Hysteria2, TUIC и AnyTLS экспорта; три SS2022 экспорта TCP/UDP в RC.19. Отдельно нужны два хоста и прямой импорт в Happ, v2RayTun, Hiddify, Karing и графические Clash-клиенты |
+| VLESS PQ | Xray 26.12.31, TCP/TLS + VLESS Encryption ML-KEM-768, 1-RTT | RC.22: реальный Windows и Ubuntu loopback + native join, два клиента, неверный ключ/обычный VLESS отклонены, квоты, ротация и рестарт. REALITY ML-DSA, сторонние GUI, второй хост и нагрузка открыты |
+| Другие протоколы | Дополнительные профили пока отсутствуют | Не проверены TrustTunnel, ShadowQUIC, Mieru, Sudoku и Snell. Каждый требует отдельной проверки квот и отзыва |
+| Приложения | RC.12 · VLESS, QR, Xray JSON, sing-box JSON без XHTTP, mihomo YAML | RC.21/22: 28/28 прежних сочетаний + по два Hysteria2, TUIC и AnyTLS экспорта; три SS2022 экспорта TCP/UDP, Xray PQ отдельная реальная проверка. Отдельно нужны два хоста и прямой импорт в Happ, v2RayTun, Hiddify, Karing и графические Clash-клиенты |
 | Маршрутизация | Назначение узлов по группам | Правила выхода, WARP, каскады и диагностика маршрутов пока отсутствуют |
 | Учёт | Срок, трафик, квоты и защита от двойного учёта | Локальные проверки. Требуют разработки привязка устройств и расчётные периоды |
 | Биллинг | Ручной журнал и локальный подписанный симулятор | Реальные списания, возвраты, промокоды, Stars, клиентский бот и Mini App не подтверждены и не предлагаются |

@@ -4,6 +4,7 @@ from urllib.parse import urlsplit,parse_qsl,unquote,urlencode,quote
 
 FORMATS=('xray','sing-box','mihomo')
 def supports(fmt,wire):
+    if wire=='pq':return fmt=='xray'
     if wire in ('hy2','tuic','anytls'):return fmt in ('sing-box','mihomo')
     return fmt in FORMATS and wire in ('tcp','vision','grpc','xhttp','trojan','vmess','ss2022') and not (fmt=='sing-box' and wire=='xhttp')
 
@@ -107,6 +108,7 @@ def outbound(fmt,link,index):
     if link.startswith(('trojan://','vmess://')):return protocol_item(fmt,link,index)
     u=urlsplit(link)
     q=dict(parse_qsl(u.query,strict_parsing=True))
+    if q.get('encryption','none')!='none' and fmt!='xray':raise ValueError('Xray required')
     net=q['type']
     reality=q['security']=='reality'
     label=f"HS {index} · {unquote(u.fragment)}"
@@ -121,7 +123,7 @@ def outbound(fmt,link,index):
             if 'fp' in q:stream['tlsSettings']['fingerprint']=q['fp']
         if net=='grpc':stream['grpcSettings']=dict(serviceName=q['serviceName'],multiMode=False)
         if net=='xhttp':stream['xhttpSettings']=dict(path=q['path'],mode=q['mode'])
-        settings=dict(address=u.hostname,port=u.port,id=u.username,encryption='none',**flow)
+        settings=dict(address=u.hostname,port=u.port,id=u.username,encryption=q['encryption'],**flow)
         return dict(tag=label,protocol='vless',settings=settings,streamSettings=stream)
     if fmt=='sing-box':
         tls=dict(enabled=True,server_name=q['sni'],**alpn)

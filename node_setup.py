@@ -79,12 +79,17 @@ def authenticate(panel,ident,token,ca=None):
     cfg=client.config()
     need(re.fullmatch('[a-z0-9.-]+',cfg.get('host','')) and '.' in cfg['host'],'Panel rc.4 or newer required')
     return cfg
+def pq_pin(core,version,sha):
+    expected=('c23874c287c218c3371bb115a9e95d30fa722725899b7e1e11b3fcf3006b9a40' if os.name=='nt' else 'ef3092f3fd22a027102a4bada7119a5e4741f8eccc3f182be44d30490cb8d956')
+    need(core=='xray' and version=='26.12.31' and sha==expected,'PQ core pin mismatch')
+
 def serve():
     cfg=json.loads((ROOT/'settings.json').read_bytes())
     creds=Path(os.environ['CREDENTIALS_DIRECTORY'])
     core=cfg.get('core','xray')
     need(core in ('xray','hysteria','sing-box'),'Unknown core')
     binary=ROOT/(core+'.exe' if os.name=='nt' else core)
+    if cfg['transport']=='pq':pq_pin(core,cfg['version'],cfg['sha256'])
     check_binary(binary,cfg['sha256'],cfg['version'],core)
     mat=creds/'material'
     args=['node_agent.py','--panel',cfg['panel'],'--id',cfg['id'],'--token-file',str(creds/'token'),'--xray',str(binary),'--state',str(DATA),'--host',cfg['host'],'--port',str(cfg['port']),'--version',cfg['version']]
@@ -95,6 +100,8 @@ def serve():
         args+=['--meter',str(meter)]
         if (ROOT/'tls-ca.pem').exists():args+=['--local-ca',str(ROOT/'tls-ca.pem')]
     if (ROOT/'panel-ca.pem').exists():args+=['--ca',str(ROOT/'panel-ca.pem')]
+    if cfg['transport']=='pq':
+        args+=['--pq']
     if cfg['transport']=='aead':args+=['--ss2022']
     elif cfg['transport']=='reality':
         reality(json.loads(mat.read_bytes()))
@@ -172,7 +179,7 @@ def stage(dest,args,token,cfg,binary,material):
             content=Path(src).read_bytes()
             need(b'PRIVATE KEY' not in content and b'BEGIN CERTIFICATE' in content,'Public certificate required')
             store(dest/name,content,0o644)
-    settings=dict(core=core_for(cfg),panel=args.panel,id=args.id,port=cfg['port'],host=cfg['host'],version=args.version,sha256=args.sha256,transport='aead' if cfg.get('wire')=='ss2022' else 'reality' if args.reality else 'tls')
+    settings=dict(core=core_for(cfg),panel=args.panel,id=args.id,port=cfg['port'],host=cfg['host'],version=args.version,sha256=args.sha256,transport='pq' if cfg.get('wire')=='pq' else 'aead' if cfg.get('wire')=='ss2022' else 'reality' if args.reality else 'tls')
     if getattr(args,'trust',None):settings['trust']=args.trust
     store(dest/'settings.json',json.dumps(settings).encode(),0o644)
 def read_token():
@@ -207,6 +214,7 @@ def install(a,auth=None):
         token=read_token()
         cfg=authenticate(a.panel,a.id,token,a.ca)
     else:token,cfg=auth
+    if cfg.get('wire')=='pq':pq_pin(core_for(cfg),a.version,a.sha256)
     ss=cfg.get('wire')=='ss2022'
     if ss:
         need(not (a.reality or a.cert or a.key or a.tls_ca or getattr(a,'meter',None)),'SS2022 uses AEAD only')

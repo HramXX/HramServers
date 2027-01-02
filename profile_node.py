@@ -8,6 +8,7 @@ def set_profile(db,node,*args):
     with store.db() as c:
         if not c.execute('SELECT id FROM nodes WHERE id=?',(node,)).fetchone():raise ValueError('Missing node')
         wire=c.execute('SELECT wire FROM nodes WHERE id=?',(node,)).fetchone()[0]
+        if wire=='pq':raise ValueError('Fixed PQ TLS profile')
         if wire=='ss2022':raise ValueError('SS2022 uses AEAD')
         if wire=='trojan' and args==('tls',) or wire in ('vmess','hy2','tuic','anytls') and args!=('tls',):raise ValueError('Incompatible transport')
         if args==('tls',):c.execute('DELETE FROM reality WHERE node=?',(node,))

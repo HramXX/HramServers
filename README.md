@@ -1,4 +1,6 @@
-# HramServers Control Grid 1.2.0-rc.20
+# HramServers Control Grid 1.2.0-rc.22
+
+[VLESS PQ](NODE.md) · Xray 26.12.31, TCP/TLS, обязательное VLESS Encryption с ML-KEM-768 и 1-RTT. Ключ создаётся локально на узле; ссылка доступна после отчёта агента. Выберите конкретный узел в Xray JSON. PQ исключён из sing-box/mihomo, REALITY ML-DSA отдельно не реализован.
 
 Доступ → API открывает локальный справочник интеграций. См. [права и OpenAPI](ACCESS.md).
 
@@ -20,10 +22,10 @@
 
 | Выбор | Что получает клиент |
 | --- | --- |
-| Ссылки · Base64 | VLESS, Trojan, VMess, Hysteria2, TUIC v5 и AnyTLS по назначенным узлам. Отдельный URI можно скопировать в карточке узла |
+| Ссылки · Base64 | VLESS (включая PQ), Trojan, VMess, Hysteria2, TUIC v5 и AnyTLS по назначенным узлам. Отдельный URI можно скопировать в карточке узла |
 | Xray | JSON без Hysteria2, TUIC и AnyTLS. Работает первый outbound. Для конкретного сервера выберите его до скачивания |
-| sing-box | JSON с selector. XHTTP исключён в версии 1.14.13 |
-| mihomo | YAML в синтаксисе JSON, группа выбора HramServers. Требуется совместимое ядро mihomo |
+| sing-box | JSON с selector. XHTTP и PQ исключены в версии 1.14.13 |
+| mihomo | YAML в синтаксисе JSON, группа выбора HramServers. PQ исключён. Требуется совместимое ядро mihomo |
 
 Все три файла открывают локальный SOCKS на 127.0.0.1:10808. Запускайте одно ядро за раз. Классический Clash и мобильные оболочки отдельно не проверялись. Матрица тестов приведена в [QA](QA.md).
 

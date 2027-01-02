@@ -229,7 +229,7 @@ def openapi(p,version):
     if 'plans.read' in p.scopes:customer['plan']=dict(text,description='Требуется plans.read. Пустая строка снимает тариф.')
     node=dict(name=text,region=text,host=text,port=dict(number,minimum=1,maximum=65535),enabled=boolean,scope=text,
               transport=dict(text,enum=['tls','reality','aead'],description='SS2022 только aead, Trojan только reality. Для reality обязательны sni, pub и sid.'),
-              wire=dict(text,enum='tcp vision grpc xhttp trojan vmess hy2 tuic anytls ss2022'.split()),sni=text,pub=text,sid=text)
+              wire=dict(text,enum='tcp vision grpc xhttp trojan vmess hy2 tuic anytls ss2022 pq'.split()),sni=text,pub=text,sid=text)
     plan=dict(name=text,days=days,price=dict(amount,minimum=0),description=text)
     token=obj(id=ident,token=text)
     for area,fields,req,actions in [('customers',customer,'name expires enabled','renew toggle rotate delete'),('nodes',node,'name region host port enabled','toggle rotate delete'),('plans',plan,'name days price','delete')]:

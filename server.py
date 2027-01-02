@@ -9,7 +9,10 @@ JOIN_FILE=ROOT/'join.sh'
 JOIN=JOIN_FILE.read_bytes() if JOIN_FILE.is_file() and not JOIN_FILE.is_symlink() and JOIN_FILE.stat().st_size<=1048576 else None
 def ss_key(seed,label):
     return base64.b64encode(hmac.digest(seed,label.encode(),'sha256')[:16]).decode()
+def pq_id(row,credential):
+    return str(uuid.UUID(bytes=hmac.digest(row['salt'],credential.encode(),'sha256')[:16],version=4))
 SCHEMA="""
+CREATE TABLE IF NOT EXISTS pq_nodes(node TEXT PRIMARY KEY REFERENCES nodes(id) ON DELETE CASCADE,salt BLOB NOT NULL,client TEXT);
 CREATE TABLE IF NOT EXISTS ss_seeds(node TEXT PRIMARY KEY REFERENCES nodes(id) ON DELETE CASCADE,seed BLOB NOT NULL);
 PRAGMA foreign_keys=ON;
 CREATE TABLE IF NOT EXISTS referrals(customer TEXT PRIMARY KEY REFERENCES customers(id) ON DELETE CASCADE,sponsor TEXT REFERENCES customers(id) ON DELETE CASCADE);
@@ -140,11 +143,14 @@ class Store:
         c.execute('INSERT OR REPLACE INTO protocol_keys VALUES(?,?,?)',(key,uid(),uid()))
     def profile(self,c,key,b):
         if 'wire' in b:
-            if b['wire'] not in ('tcp','vision','grpc','xhttp','trojan','vmess','hy2','tuic','anytls','ss2022'):raise ValueError('Недопустимый профиль')
+            if b['wire'] not in ('tcp','vision','grpc','xhttp','trojan','vmess','hy2','tuic','anytls','ss2022','pq'):raise ValueError('Недопустимый профиль')
             c.execute('UPDATE nodes SET wire=? WHERE id=?',(b['wire'],key))
         if 'scope' in b:c.execute('UPDATE nodes SET scope=? WHERE id=?',(clean(b['scope'],64,False),key))
         wire=c.execute('SELECT wire FROM nodes WHERE id=?',(key,)).fetchone()[0]
         real=b.get('transport')=='reality' if 'transport' in b else bool(c.execute('SELECT 1 FROM reality WHERE node=?',(key,)).fetchone())
+        if wire=='pq':
+            if real or b.get('transport','tls')!='tls':raise ValueError('PQ требует TCP/TLS')
+            c.execute('INSERT OR IGNORE INTO pq_nodes(node,salt) VALUES(?,?)',(key,secrets.token_bytes(32)))
         if wire=='ss2022':
             if real or b.get('transport','aead')!='aead':raise ValueError('SS2022 требует AEAD без TLS')
             c.execute('DELETE FROM reality WHERE node=?',(key,))
@@ -187,6 +193,8 @@ class Store:
                 if 'quota' in b:c.execute('UPDATE customers SET quota=? WHERE id=?',(integer(b['quota'],0,10**15),key))
             elif entity=='nodes':
                 a=(clean(b.get('name')),clean(b.get('region')),host(b.get('host')),integer(b.get('port'),1,65535),flag(b.get('enabled')))
+                if ident and 'wire' in b and (b['wire']=='pq')!=(c.execute('SELECT wire FROM nodes WHERE id=?',(key,)).fetchone()[0]=='pq'):
+                    raise ValueError('Для смены режима PQ создайте отдельный узел')
                 if ident:c.execute('UPDATE nodes SET name=?,region=?,host=?,port=?,enabled=? WHERE id=?',(*a,key))
                 else:
                     t=token()
@@ -219,6 +227,7 @@ class Store:
                 a=c.execute('SELECT * FROM nodes WHERE id=?',(ident,)).fetchone()
                 if not a:raise ValueError('Узел не найден')
                 if action=='rotate':
+                    c.execute('UPDATE pq_nodes SET client=NULL,salt=? WHERE node=?',(secrets.token_bytes(32),ident))
                     c.execute('UPDATE ss_seeds SET seed=? WHERE node=?',(secrets.token_bytes(32),ident))
                     t=token();c.execute("UPDATE nodes SET token_hash=?,heartbeat=0,revision='',error='' WHERE id=?",(digest(t),ident));self.audit(c,'Токен узла заменён',a['name']);return dict(id=ident,token=t)
                 if action=='toggle':
@@ -271,8 +280,14 @@ class Store:
             keys=c.execute('SELECT * FROM protocol_keys WHERE customer=?',(a['id'],)).fetchone()
             links=[];targets=[]
             for n in c.execute('SELECT * FROM nodes WHERE enabled=1 AND (scope="" OR scope=?) ORDER BY name',(a['team'],)):
+                credential=a['credential']
                 opts=dict(encryption='none',security='tls',sni=n['host'],type='tcp')
                 profile=c.execute('SELECT sni,pub,sid FROM reality WHERE node=?',(n['id'],)).fetchone()
+                if n['wire']=='pq':
+                    pq=c.execute('SELECT * FROM pq_nodes WHERE node=?',(n['id'],)).fetchone()
+                    if profile or not pq or not pq['client']:continue
+                    credential=pq_id(pq,credential)
+                    opts['encryption']='mlkem768x25519plus.native.1rtt.'+pq['client']
                 if profile:opts.update(security='reality',sni=profile['sni'],pbk=profile['pub'],sid=profile['sid'],fp='chrome')
                 if n['wire']=='vision':opts.update(flow='xtls-rprx-vision',fp='chrome')
                 elif n['wire']=='grpc':opts.update(type='grpc',serviceName='hram',mode='gun',alpn='h2')
@@ -300,7 +315,7 @@ class Store:
                 if n['wire'] in ('trojan','vmess'):
                     links.append(formats.share(n,keys[n['wire']],opts))
                     continue
-                links.append(f"vless://{a['credential']}@{n['host']}:{n['port']}?{query}#{urllib.parse.quote(n['name'])}")
+                links.append(f"vless://{credential}@{n['host']}:{n['port']}?{query}#{urllib.parse.quote(n['name'])}")
             used=c.execute("SELECT COALESCE(SUM(up+down),0) FROM traffic WHERE customer=?",(a['id'],)).fetchone()[0]
             return dict(name=a['name'],expires=a['expires'],links=links,targets=targets,quota=a['quota'],used=used,invite=a['id'])
     def node_sync(self,ident,t,b=None):
@@ -308,6 +323,11 @@ class Store:
             n=c.execute('SELECT * FROM nodes WHERE id=?',(ident,)).fetchone()
             if not n or not hmac.compare_digest(n['token_hash'],digest(t)):return None
             if b is not None:
+                if n['wire']=='pq' and not b.get('error') and b.get('runtime') in ('idle','running'):
+                    public=b.get('pq','')
+                    if b.get('binary')!='26.12.31' or not re.fullmatch('[A-Za-z0-9_-]{1579}',public):raise ValueError('Invalid PQ report')
+                    if not c.execute('UPDATE pq_nodes SET client=? WHERE node=? AND (client IS NULL OR client=?)',(public,ident,public)).rowcount:
+                        raise ValueError('PQ key mismatch')
                 c.execute('UPDATE nodes SET heartbeat=?,revision=?,error=? WHERE id=?',(now(),clean(b.get('revision',''),100,False),clean(b.get('error',''),400,False),ident))
                 if n['revision']!=b.get('revision','') or n['error']!=b.get('error',''):
                     self.audit(c,'Синхронизация узла','Ошибка' if b.get('error') else 'Применена ревизия','node/'+ident)
@@ -326,6 +346,9 @@ class Store:
             return self.configuration(c,n)
     def configuration(self,c,n):
         users=self.list(c,'SELECT credential AS id,id AS customer,expires FROM eligible WHERE expires>? AND (?="" OR team=?) ORDER BY credential',(now(),n["scope"],n["scope"])) if n['enabled'] else []
+        if users and n['wire']=='pq':
+            pq=c.execute('SELECT salt FROM pq_nodes WHERE node=?',(n['id'],)).fetchone()
+            for u in users:u['id']=pq_id(pq,u['id'])
         if users and n['wire']=='anytls':
             passwords=dict(c.execute('SELECT customer,credential FROM anytls_keys'))
             for u in users:u['id']=passwords[u['customer']]
@@ -435,6 +458,8 @@ class HTTP(http.server.BaseHTTPRequestHandler):
         if n and ((method=='GET' and n[2]=='config') or (method=='POST' and n[2]=='report')):
             t=self.headers.get('Authorization','').removeprefix('Bearer ')
             v=s.node_sync(n[1],t,self.body() if method=='POST' else None)
+            if v and n[2]=='config' and v.get('wire')=='pq' and self.headers.get('X-Hram-PQ')!='1':
+                return self.respond(403,{'error':'Нужен агент RC.21'})
             if v and n[2]=='config' and v.get('wire')=='ss2022' and self.headers.get('X-Hram-SS2022')!='1':
                 return self.respond(403,{'error':'Нужен агент RC.18 с SS2022'})
             if v and n[2]=='config' and v.get('wire')=='anytls' and self.headers.get('X-Hram-AnyTLS')!='1':

@@ -72,8 +72,8 @@ await page.getByText(/Обработано/).first().waitFor()
 
 await page.getByRole('button',{name:'Добавить клиента'}).click();await page.locator('dialog input[name=name]').fill('QA '+Date.now());const name=await page.locator('dialog input[name=name]').inputValue();await page.locator('dialog select[name=plan]').selectOption({label:'Plus'});await shot('new-customer');await page.locator('dialog button[type=submit]').click();await page.getByText(name,{exact:true}).waitFor();await page.getByRole('textbox',{name:'Поиск'}).fill(name);assert.equal(await page.locator('tbody tr').count(),1);
 await page.locator('.pick').check();await page.getByText('С выбранными').click();await page.locator('dialog select[name=op]').selectOption('team');await page.locator('dialog input[name=team]').fill('qa-group');await page.locator('dialog button[type=submit]').click();await page.getByText(/qa-group/).waitFor();
-await page.getByRole('button',{name:'Открыть'}).click();await page.getByRole('heading',{name,exact:true}).waitFor();await shot('customer-detail');await page.getByRole('button',{name:'Ссылка подписки'}).click();await page.locator("img.qr").waitFor();let url=await page.locator('dialog .token').first().innerText();assert.ok(url.startsWith(base+'/s/'));let response=await ctx.request.get(url);assert.equal(response.status(),200);assert.ok(Buffer.from(await response.text(),'base64').toString().includes('vless://'));const portal=await page.getByRole('link',{name:'Открыть страницу клиента'}).getAttribute('href');const customerTab=await ctx.newPage();customerTab.on('pageerror',e=>errors.push(e.message));await customerTab.goto(portal);await customerTab.getByRole('heading',{name:'Ваш персональный доступ'}).waitFor();await customerTab.getByRole('button',{name:'Копировать подписку'}).waitFor();assert.equal(await customerTab.locator('.portal-node').count(),9);for(const label of ['Shadowsocks 2022','Vision','XHTTP','gRPC','Trojan','VMess','Hysteria2','TUIC v5','AnyTLS'])assert.ok((await customerTab.locator('.portal-node p').allInnerTexts()).some(t=>t.includes(label)),label)
-await customerTab.locator('img[alt="QR подписки"]').waitFor();await customerTab.locator('img[alt="QR Shadowsocks 2022"]').waitFor();await customerTab.getByText('Код приглашения').waitFor();await capture(customerTab,'portal');await customerTab.setViewportSize({width:390,height:844});await capture(customerTab,'mobile-portal');for(const [fmt,count] of [['sing-box',8],['xray',6],['mihomo',9]]){
+await page.getByRole('button',{name:'Открыть'}).click();await page.getByRole('heading',{name,exact:true}).waitFor();await shot('customer-detail');await page.getByRole('button',{name:'Ссылка подписки'}).click();await page.locator("img.qr").waitFor();let url=await page.locator('dialog .token').first().innerText();assert.ok(url.startsWith(base+'/s/'));let response=await ctx.request.get(url);assert.equal(response.status(),200);assert.ok(Buffer.from(await response.text(),'base64').toString().includes('vless://'));const portal=await page.getByRole('link',{name:'Открыть страницу клиента'}).getAttribute('href');const customerTab=await ctx.newPage();customerTab.on('pageerror',e=>errors.push(e.message));await customerTab.goto(portal);await customerTab.getByRole('heading',{name:'Ваш персональный доступ'}).waitFor();await customerTab.getByRole('button',{name:'Копировать подписку'}).waitFor();assert.equal(await customerTab.locator('.portal-node').count(),10);for(const label of ['ML-KEM-768','Shadowsocks 2022','Vision','XHTTP','gRPC','Trojan','VMess','Hysteria2','TUIC v5','AnyTLS'])assert.ok((await customerTab.locator('.portal-node p').allInnerTexts()).some(t=>t.includes(label)),label)
+await customerTab.locator('img[alt="QR подписки"]').waitFor();await customerTab.locator('img[alt="QR Shadowsocks 2022"]').waitFor();await customerTab.getByText('Код приглашения').waitFor();await capture(customerTab,'portal');await customerTab.setViewportSize({width:390,height:844});await capture(customerTab,'mobile-portal');for(const [fmt,count] of [['sing-box',8],['xray',7],['mihomo',9]]){
  const selector=customerTab.locator('#client-format')
  assert.equal(await selector.count(),1)
  await selector.selectOption(fmt)
@@ -84,6 +84,7 @@ await customerTab.locator('img[alt="QR подписки"]').waitFor();await cust
  const r=await ctx.request.get(path)
  assert.equal(r.status(),200)
  const cfg=await r.json()
+ assert.equal(JSON.stringify(cfg).includes('mlkem768x25519plus.native.1rtt.'),fmt==='xray')
  assert.equal((cfg.proxies||cfg.outbounds).length,count+(fmt==='sing-box'?1:0))
  await customerTab.locator('#client-node').selectOption({index:1})
  const [file]=await Promise.all([customerTab.waitForEvent('download'),customerTab.locator('#client-download').click()])
@@ -116,7 +117,7 @@ await page.route('**/api/state',async route=>{
  const response=await route.fetch()
  await route.fulfill({response,json:{...await response.json(),panel_origin:'https://panel.example.invalid'}})
 })
-for(const mode of ['trojan','vmess','hy2','tuic','anytls','ss2022']){
+for(const mode of ['pq','trojan','vmess','hy2','tuic','anytls','ss2022']){
  await page.getByRole('button',{name:'Добавить узел'}).click()
  const form=page.locator('#window-form')
  await form.locator('select[name=wire]').selectOption(mode)
@@ -126,7 +127,7 @@ for(const mode of ['trojan','vmess','hy2','tuic','anytls','ss2022']){
  await page.locator('dialog button[type=submit]').click()
  await page.getByRole('heading',{name:'Токен нового узла'}).waitFor()
  await page.getByRole('button',{name:'К инструкции',exact:true}).click()
- await page.locator('#join').getByText(mode==='ss2022'?/Shadowsocks 2022.*UDP.*AEAD/:mode==='trojan'?/Trojan.*REALITY/:mode==='anytls'?/AnyTLS.*TCP.*TLS/:mode==='tuic'?/TUIC v5.*UDP.*TLS/:mode==='hy2'?/Hysteria2.*UDP.*TLS/:/VMess.*TLS/).first().waitFor()
+ await page.locator('#join').getByText(mode==='pq'?/VLESS.*ML-KEM.*TCP.*TLS/:mode==='ss2022'?/Shadowsocks 2022.*UDP.*AEAD/:mode==='trojan'?/Trojan.*REALITY/:mode==='anytls'?/AnyTLS.*TCP.*TLS/:mode==='tuic'?/TUIC v5.*UDP.*TLS/:mode==='hy2'?/Hysteria2.*UDP.*TLS/:/VMess.*TLS/).first().waitFor()
  if(mode==='anytls'){
    const guide=await page.locator('#join').innerText()
    assert.ok(guide.includes('sing-box')&&guide.includes('Hysteria')&&guide.includes('TCP 8443'))
