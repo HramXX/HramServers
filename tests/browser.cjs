@@ -151,6 +151,48 @@ await customerTab.locator('img[alt="QR подписки"]').waitFor();await cust
 }
 await customerTab.setViewportSize({width:1440,height:1000});await capture(customerTab,'formats')
 await customerTab.close();await page.locator('dialog .window-footer [data-action=close]').click();
+{
+ const btn=(name)=>page.getByRole('button',{name,exact:true})
+ const ok=()=>btn('Подтвердить').click({timeout:5000})
+ await btn('Открыть').click();await btn('Устройства').click()
+ await btn('Включить отдельные ключи').click()
+ await page.locator('input[name=confirm]').check()
+ await ok()
+ await btn('Выдать ключ').waitFor({timeout:4500})
+ assert.equal((await ctx.request.get(url)).status(),404)
+ for(const device of ['Laptop','Phone']){
+  await btn('Выдать ключ').click()
+  await page.locator('dialog input[name=name]').fill(device)
+  await ok()
+  await page.locator('dialog').getByText(device,{exact:true}).waitFor({timeout:4500})
+ }
+ await shot('devices')
+ await page.setViewportSize({width:390,height:844});await shot('mobile-devices')
+ await page.setViewportSize({width:1440,height:1000})
+ await page.keyboard.press('Escape');await btn('Открыть').click()
+ await btn('Выдать код кабинета').click();await ok()
+ const code=await page.locator('pre.token').innerText({timeout:4500})
+ await page.keyboard.press('Escape')
+ const tab=await browser.newPage({viewport:{width:390,height:844}})
+ tab.setDefaultTimeout(6500);tab.on('pageerror',e=>errors.push(e.message))
+ await tab.goto(base+'/cabinet')
+ await tab.locator('[name=code]').fill(code);await tab.getByRole('button',{name:'Войти'}).click()
+ await tab.getByText('Phone',{exact:true}).waitFor()
+ await capture(tab,'mobile-device-account')
+ await tab.getByText('QR и экспорт').first().click()
+ await tab.locator('img[alt="QR подписки"]').waitFor()
+ await capture(tab,'mobile-device-qr')
+ const first=tab.url().replace('/portal/','/s/')
+ await tab.close()
+ await btn('Открыть').click();await btn('Устройства').click()
+ await btn('Заменить').first().click();await ok()
+ await btn('Отозвать').first().waitFor({timeout:4500})
+ assert.equal((await ctx.request.get(first)).status(),404)
+ await btn('Отозвать').first().click();await ok()
+ await page.getByText(/Занято 1 из 2/).waitFor({timeout:5000})
+ await page.keyboard.press('Escape')
+}
+
 await page.getByRole('button',{name:'Открыть'}).click();await page.getByRole('button',{name:'Продлить',exact:true}).click();await page.locator('dialog input[name=days]').fill('5');await shot('renewal');await page.locator('dialog button[type=submit]').click();await page.locator('dialog').waitFor({state:'hidden'});
 await page.getByRole('button',{name:'Открыть'}).click();await page.getByRole('button',{name:'Приостановить'}).click();await page.getByRole('button',{name:'Подтвердить'}).click();await page.locator('dialog').waitFor({state:'hidden'});assert.equal((await ctx.request.get(url)).status(),404);
 await page.getByRole('button',{name:'Открыть'}).click();await page.getByRole('button',{name:'Удалить'}).click();await page.getByRole('button',{name:'Подтвердить'}).click();await page.getByText('Клиенты не найдены').waitFor();

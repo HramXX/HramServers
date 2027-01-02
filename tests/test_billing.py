@@ -41,6 +41,26 @@ class Billing(unittest.TestCase):
     def control(self,**kw):return self.call('/api/billing',kw,self.a)
     def promo(self,**changes):
         return self.control(**dict(dict(op='promo-create',kind='percent',value=15,days=7,total=1,personal=1,plan=''),**changes))
+    def test_device_cabinet(self):
+        path='/api/customers/'+self.users[0]+'/devices'
+        self.s.change('nodes',None,dict(name='One',host='local.example.invalid',port=443,enabled=True,region='qa'))
+        self.call(path,dict(op='enable',limit=2,confirm=True),self.a)
+        self.call('/api/cabinet',client=self.b,status=401)
+        code=self.control(op='issue',customer=self.users[0])['code']
+        self.call('/api/cabinet/login',dict(code=code),self.b)
+        key=self.call(path,dict(op='issue',name='phone'),self.a)
+        info=lambda b:self.call('/api/cabinet',client=b)
+        self.assertNotIn('subscription',info(self.b)['devices'][0])
+        self.hook(lab_provider.event(self.order()))
+        x=info(self.b)
+        self.assertNotIn('subscription',x)
+        self.assertEqual(x['devices'],[key])
+        self.assertNotIn('devices',info(self.other))
+        self.call(path,dict(op='rotate',id=key['id']),self.a)
+        self.assertNotIn(key['subscription'],str(info(self.b)))
+        self.call(path,dict(op='revoke',id=key['id']),self.a)
+        self.assertEqual(info(self.b)['devices'],[])
+
     def test_cycle_billing(self):
         n=self.s.change('nodes',None,dict(name='Test',host='test.example.invalid',port=443,region='Test',enabled=True))
         run=server.uid()

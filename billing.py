@@ -347,7 +347,11 @@ def handle(h,path,method,s):
             if opt['checkout'] and user['opt_in']:
                 chat=c.execute('SELECT recipient FROM lab_chat WHERE customer=?',(cid,)).fetchone()
                 result['chat']='linked' if chat and chat[0] else 'pairing' if chat else 'off'
-            if active:result.update(portal='/portal/'+user['secret'],subscription='/s/'+user['secret'])
+            devices=s.device_list(c,cid,active)
+            if devices['limit']:
+                if not devices['compatible']:devices=s.device_list(c,cid,False)
+                result.update(devices)
+            elif active:result.update(portal='/portal/'+user['secret'],subscription='/s/'+user['secret'])
         elif method=='GET' and re.fullmatch('/api/cabinet/orders/[a-f0-9-]+',path):
             x=c.execute('SELECT '+FIELDS+' FROM orders WHERE customer=? AND id=?',(cid,path.split('/')[-1])).fetchone()
             check(x,404,'Счёт не найден')

@@ -34,7 +34,7 @@ class Origin(http.server.BaseHTTPRequestHandler):
     def do_GET(self):
         self.send_response(200);self.send_header('Content-Length','14');self.end_headers();self.wfile.write(b'HRAM_TUNNEL_OK')
     def log_message(self,*a):pass
-def main():
+def main(device_test=None):
     wire=sys.argv[sys.argv.index('--wire')+1] if '--wire' in sys.argv else 'tcp'
     binary=sys.argv[1];openssl=sys.argv[2]
     with tempfile.TemporaryDirectory() as tmp:
@@ -133,16 +133,17 @@ def main():
                 with s.db() as db:secret=db.execute('SELECT secret FROM customers WHERE id=?',(c['id'],)).fetchone()[0]
                 export_loopback.exercise(srv.origin+'/s/'+secret,wire,bool(runner.reality),d,cert,[str(Path(b).resolve()) for b in [binary,*sys.argv[-2:]]],socksport,origin.server_port,fetch_socks)
                 return
-            def connect():
+            def connect(uri=None):
                 from urllib.parse import urlsplit,parse_qsl
-                with s.db() as db:secret=db.execute('SELECT secret FROM customers WHERE id=?',(c['id'],)).fetchone()[0]
-                with urllib.request.urlopen(srv.origin+'/s/'+secret,timeout=6) as response:
-                    uri=base64.b64decode(response.read()).decode().strip()
-                    if wire=='vmess':
-                        x=json.loads(base64.b64decode(uri[8:]))
-                        assert x['tls']=='tls' and x['aid']=='0' and x['net']=='tcp'
-                        uri=f"vmess://{x['id']}@{x['add']}:{x['port']}?security=tls&sni={x['sni']}&type=tcp"
-                    link=urlsplit(uri)
+                if uri is None:
+                    with s.db() as db:secret=db.execute('SELECT secret FROM customers WHERE id=?',(c['id'],)).fetchone()[0]
+                    with urllib.request.urlopen(srv.origin+'/s/'+secret,timeout=6) as response:
+                        uri=base64.b64decode(response.read()).decode().strip()
+                        if wire=='vmess':
+                            x=json.loads(base64.b64decode(uri[8:]))
+                            assert x['tls']=='tls' and x['aid']=='0' and x['net']=='tcp'
+                            uri=f"vmess://{x['id']}@{x['add']}:{x['port']}?security=tls&sni={x['sni']}&type=tcp"
+                link=urlsplit(uri)
                 q=dict(parse_qsl(link.query,strict_parsing=True))
                 assert link.scheme==(wire if wire in ('trojan','vmess') else 'vless') and link.hostname=='localhost.localdomain' and link.port==vpnport
                 network=q['type']
@@ -172,6 +173,8 @@ def main():
                 proc=subprocess.Popen([binary,'run','-config',str(cp)],stdout=clog,stderr=clog)
                 time.sleep(.9)
                 return proc
+            if device_test:
+                return device_test(s,c['id'],srv,agent,runner,connect,socksport,origin.server_port,prefix)
             client=connect()
             fetch_socks(socksport,origin.server_port);print('PASS: authenticated tunnel',prefix);time.sleep(.4);runner.flush(agent,p['revision'],'');usage=s.report()['customers'][0];assert usage['up']>0 and usage['down']>0,usage;runner.flush(agent,p['revision'],'');repeat=s.report()['customers'][0];assert (repeat['up'],repeat['down'])==(usage['up'],usage['down']);print('PASS: real Xray traffic counters, repeated snapshot not double-counted',usage['up'],usage['down'])
             with s.db() as db:db.execute('UPDATE customers SET quota=? WHERE id=?',(sum([usage['up'],usage['down']]),c['id']))

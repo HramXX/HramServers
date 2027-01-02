@@ -203,7 +203,7 @@ def openapi(p,version):
         responses={'200':response('Успех',result or obj())}
         errors={401:'Недействительный, отозванный или просроченный токен',403:'Недостаточно прав'}
         if body is not None:errors.update({400:'Ошибка данных',409:'Конфликт состояния'})
-        if path.endswith('/subscription'):errors[404]='Клиент не найден'
+        if path.endswith('/subscription'):errors.update({404:'Клиент не найден',409:'Выберите ключ устройства'})
         for code,msg in errors.items():responses[str(code)]=response(msg,obj(error=text))
         op=dict(summary=title,responses=responses)
         op['x-scopes']=scopes
@@ -244,6 +244,18 @@ def openapi(p,version):
         rights=('customers' if area=='queue' else area)+'.read'
         route(area,title,rights,result)
         route('export/'+area,'Экспорт JSON · '+title,rights+' export',result)
+    device=obj(id=ident,name=text,issued=number,subscription=text,portal=text)
+    slots=dict(number,minimum=1,maximum=32)
+    keypath='customers/{id}/devices'
+    route(keypath,'Индивидуальные ключи и секретные пути','customers.secret',obj(limit=number,devices=many(device),origin=text,compatible=boolean))
+    variants=[]
+    for verb,params in [('enable',dict(limit=slots,confirm=dict(boolean,const=True))),('disable',dict(confirm=dict(boolean,const=True))),('limit',dict(limit=slots)),('issue',dict(name=dict(text,maxLength=64,minLength=1))),('revoke',dict(id=ident)),('rotate',dict(id=ident))]:
+        variants.append(dict(obj(op=dict(text,const=verb),**params),required=['op',*params],additionalProperties=False))
+    route(keypath,'Управление выдачей ключей VLESS','customers.write customers.secret',
+          dict(oneOf=[dict(device,required=['id']),dict(obj(ok=boolean),required=['ok'])]),dict(oneOf=variants))
+    for operation in paths.get('/api/'+keypath,{}).values():
+        operation['responses']['404']=response('Клиент не найден',obj(error=text))
+        operation['description']='Лимит активных ключей, без физической привязки. Смена режима отзывает все прежние ссылки и кабинет, отменяет открытый счёт. Пути относительно origin панели.'
     route('customers/{id}/subscription','Секретные ссылки','customers.secret',obj(url=text,portal=text))
     customer=dict(name=text,expires=dict(number,minimum=0,maximum=4102444800),enabled=boolean,email=text,team=text,quota=dict(number,minimum=0,maximum=10**15),note=text)
     if 'plans.read' in p.scopes:customer['plan']=dict(text,description='Требуется plans.read. Пустая строка снимает тариф.')

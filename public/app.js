@@ -350,7 +350,7 @@ if(f.elements.transport){
 }
 if(f.elements.port){f.elements.port.min=1;f.elements.port.max=65535}
 if(!id&&entity==='customers'&&f.elements.plan)f.elements.plan.addEventListener('change',()=>{let p=S.plans.find(x=>x.id===f.elements.plan.value);if(p)f.elements.expires.value=iso(S.time+p.days*day)})}
-function detail(entity,id){const x=get(entity,id);if(!x)return;if(entity==='customers')showWindow(x.name,cabinetAccess(x)+cycleInfo(x)+'<div class="actions">'+status(x.status)+'<span class="badge">До '+date(x.expires)+'</span><span class="badge">'+esc(can('plans.read')?x.plan_name||'Без тарифа':'—')+'</span></div><p class="hint">'+esc((x.team?x.team+' · ':'')+(x.email||'Email не задан'))+'</p><p>'+(can('stats.read')?'Приглашено · '+x.invites+'<br>':'')+esc(x.note||'Примечаний нет')+'</p><div class="actions"><span class="badge">↑ '+(can('stats.read')?volume(x.up):'—')+'</span><span class="badge">↓ '+(can('stats.read')?volume(x.down):'—')+'</span></div><div class="actions">'+button('Ссылка подписки','subscription:customers:'+id,'primary','copy')+button('Продлить','renew:customers:'+id)+button('Редактировать','edit:customers:'+id)+button(x.enabled?'Приостановить':'Возобновить','toggle:customers:'+id)+button('Заменить ключи','rotate:customers:'+id)+button('Удалить','delete:customers:'+id,'danger')+'</div>');
+function detail(entity,id){const x=get(entity,id);if(!x)return;if(entity==='customers')showWindow(x.name,cabinetAccess(x)+cycleInfo(x)+'<div class="actions">'+status(x.status)+'<span class="badge">До '+date(x.expires)+'</span><span class="badge">'+esc(can('plans.read')?x.plan_name||'Без тарифа':'—')+'</span></div><p class="hint">'+esc((x.team?x.team+' · ':'')+(x.email||'Email не задан'))+'</p><p>'+(can('stats.read')?'Приглашено · '+x.invites+'<br>':'')+esc(x.note||'Примечаний нет')+'</p><div class="actions"><span class="badge">↑ '+(can('stats.read')?volume(x.up):'—')+'</span><span class="badge">↓ '+(can('stats.read')?volume(x.down):'—')+'</span></div><div class="actions">'+(x.individual?'':button('Ссылка подписки','subscription:customers:'+id,'primary','copy'))+(can('customers.secret')?deviceBtn(id,'open','Устройства'):'')+button('Продлить','renew:customers:'+id)+button('Редактировать','edit:customers:'+id)+button(x.enabled?'Приостановить':'Возобновить','toggle:customers:'+id)+button(x.individual?'Заменить все ключи':'Заменить ключи','rotate:customers:'+id)+button('Удалить','delete:customers:'+id,'danger')+'</div>');
 else showWindow(x.name,'<div class="actions">'+status(x.status)+'<span class="badge">'+esc(x.region)+'</span></div><p>'+esc(x.host)+':'+x.port+'</p><p class="hint">ID: '+esc(x.id)+'<br>Сигнал: '+(x.heartbeat?time(x.heartbeat):'не получен')+'<br>Ревизия: '+esc(x.revision||'—')+'</p><div class="actions">'+button('Изменить параметры','edit:nodes:'+id)+button('Новый токен','rotate:nodes:'+id)+button(x.enabled?'Отключить':'Включить','toggle:nodes:'+id)+button('Удалить','delete:nodes:'+id,'danger')+'</div>')}
 function showSecret(title,secret,id=''){showWindow(title,'<p class="hint">Сохраните токен до перехода к инструкции. После закрытия этого окна его нельзя посмотреть снова.</p>'+(id?'<p class="hint">ID узла: '+esc(id)+'</p>':'')+'<pre class="token">'+esc(secret)+'</pre><div class="actions">'+button('Копировать','copy-secret','primary','copy')+(id?button('К инструкции','setup:nodes:'+id):'')+'</div>');secretValue=secret}
 function confirmAction(title,text,entity,id,action){showWindow(title,'<p>'+esc(text)+'</p>',async()=>{const r=await api('/api/'+entity+'/'+id+'/'+action,{});await load();notify('Операция выполнена');if(r.token)showSecret('Новый токен узла',r.token,id);else dlg.close()},'Подтвердить')}
@@ -371,7 +371,7 @@ async function handle(a){const [k,e,id]=a.split(':');if(!allowedAction(a))return
  const form=document.querySelector('#window-form').elements
  const update=()=>{for(const [el,op] of [[form.days,'renew'],[form.team,'team']]){el.disabled=form.op.value!==op;el.closest('label').hidden=el.disabled}}
  form.op.onchange=update;update()
-}else if(k==='nav'){for(const key in lists)delete lists[key];page=e;filter='all';query='';render();window.scrollTo(0,0)}else if(k==='clients'){delete lists.customers;page='customers';filter=e;query='';render();window.scrollTo(0,0)}else if(k==='filter'){filter=e;render()}else if(k==='close')dlg.close();else if(k==='refresh'){await load();notify('Данные обновлены')}else if(k==='logout'){await api('/api/logout',{});login()}else if(k==='create')edit(e);else if(k==='edit')edit(e,id);else if(k==='detail')detail(e,id);else if(k==='copy-secret'){await navigator.clipboard.writeText(secretValue);notify('Скопировано')}else if(k==='subscription'){const v=await api('/api/customers/'+id+'/subscription');showWindow('Персональная подписка','<p class="hint">Ссылка даёт доступ к конфигурации действующей подписки. Храните её в секрете.</p><div class="token">'+esc(v.url)+'</div><div class="actions">'+button('Копировать подписку','copy-secret','primary','copy')+'</div><p class="hint">Страница клиента:</p><div class="token">'+esc(v.portal)+'</div><a class="btn" href="'+esc(v.portal)+'" target="_blank" rel="noopener noreferrer">Открыть страницу клиента</a>');secretValue=v.url;const qr=qrcode(0,'M');qr.addData(v.url);qr.make();const img=new Image();img.alt='QR подписки';img.src=qr.createDataURL(5,20);img.className='qr';dlg.querySelector('.token').after(img)}else if(k==='renew'){const x=get(e,id),p=S.plans.find(t=>t.id===x.plan);showWindow('Продлить доступ',field('Дней продления','days',p?.days||30,'number'),async f=>{await api('/api/'+e+'/'+id+'/renew',{days:Number(f.elements.days.value)});await load();dlg.close();notify('Срок продлён')},'Продлить')}else if(k==='toggle')confirmAction('Изменить доступ','Состояние изменится после следующей синхронизации агента.',e,id,k);else if(k==='rotate')confirmAction('Заменить секретные ключи',e==='nodes'&&S.nodes.some(x=>x.id===id&&['pq','ss2022'].includes(x.wire))?'Сменятся токен узла, ключ сервера и ключи всех клиентов этого узла. Повторите подключение и обновите подписки.':'Старые ключи перестанут действовать. Узлы применят изменения после синхронизации.',e,id,k);else if(k==='delete')confirmAction('Удаление записи','Запись будет удалена. Связанные платежи остаются в журнале.',e,id,k)}
+}else if(k==='nav'){for(const key in lists)delete lists[key];page=e;filter='all';query='';render();window.scrollTo(0,0)}else if(k==='clients'){delete lists.customers;page='customers';filter=e;query='';render();window.scrollTo(0,0)}else if(k==='filter'){filter=e;render()}else if(k==='close')dlg.close();else if(k==='refresh'){await load();notify('Данные обновлены')}else if(k==='logout'){await api('/api/logout',{});login()}else if(k==='create')edit(e);else if(k==='edit')edit(e,id);else if(k==='detail')detail(e,id);else if(k==='copy-secret'){await navigator.clipboard.writeText(secretValue);notify('Скопировано')}else if(k==='subscription'){const v=await api('/api/customers/'+id+'/subscription');showWindow('Персональная подписка','<p class="hint">Ссылка даёт доступ к конфигурации действующей подписки. Храните её в секрете.</p><div class="token">'+esc(v.url)+'</div><div class="actions">'+button('Копировать подписку','copy-secret','primary','copy')+'</div><p class="hint">Страница клиента:</p><div class="token">'+esc(v.portal)+'</div><a class="btn" href="'+esc(v.portal)+'" target="_blank" rel="noopener noreferrer">Открыть страницу клиента</a>');secretValue=v.url;const qr=qrcode(0,'M');qr.addData(v.url);qr.make();const img=new Image();img.alt='QR подписки';img.src=qr.createDataURL(5,20);img.className='qr';dlg.querySelector('.token').after(img)}else if(k==='renew'){const x=get(e,id),p=S.plans.find(t=>t.id===x.plan);showWindow('Продлить доступ',field('Дней продления','days',p?.days||30,'number'),async f=>{await api('/api/'+e+'/'+id+'/renew',{days:Number(f.elements.days.value)});await load();dlg.close();notify('Срок продлён')},'Продлить')}else if(k==='toggle')confirmAction('Изменить доступ','Состояние изменится после следующей синхронизации агента.',e,id,k);else if(k==='rotate')confirmAction('Заменить секретные ключи',e==='customers'&&get(e,id).individual?'Сменятся все ключи устройств. Кабинет и открытый счёт будут отозваны.':e==='nodes'&&S.nodes.some(x=>x.id===id&&['pq','ss2022'].includes(x.wire))?'Сменятся токен узла, ключ сервера и ключи всех клиентов этого узла. Повторите подключение и обновите подписки.':'Старые ключи перестанут действовать. Узлы применят изменения после синхронизации.',e,id,k);else if(k==='delete')confirmAction('Удаление записи','Запись будет удалена. Связанные платежи остаются в журнале.',e,id,k)}
 document.addEventListener('click',async ev=>{const b=ev.target.closest('[data-action]');if(!b)return;ev.preventDefault();try{await handle(b.dataset.action)}catch(e){notify(e.message)}});
 document.addEventListener('input',ev=>{if(ev.target.id==='search'){query=ev.target.value;document.querySelector('#rows').innerHTML=customerRows()}});
 document.addEventListener('submit',async ev=>{ev.preventDefault();const f=ev.target,submit=f.querySelector('button[type=submit]');if(submit)submit.disabled=true;let errorId='window-error';try{if(f.id==='login-form'){errorId='login-error';await signIn(f)}else if(f.id==='settings-form'){errorId='settings-error';await api('/api/settings',Object.fromEntries(new FormData(f)));await load();notify('Сохранено')}else if(f.id==='window-form'&&dialogSubmit)await dialogSubmit(f)}catch(e){const target=document.getElementById(errorId);if(target){target.innerHTML='<div class="error" role="alert">'+esc(e.message)+'</div>';target.scrollIntoView({block:'nearest'})}else notify(e.message)}finally{if(submit)submit.disabled=false}});
@@ -581,4 +581,64 @@ document.addEventListener('click',e=>{
   detail('customers',id)
   notify('Данные квоты обновлены')
  },'Подтвердить')
+})
+
+function deviceBtn(cid,op,title,key=''){
+ return '<button type="button" class="btn" data-device="'+op+'" data-client="'+cid+'" data-key="'+key+'">'+title+'</button>'
+}
+async function devicePanel(cid){
+ const x=get('customers',cid)
+ const state=await api('/api/customers/'+cid+'/devices')
+ if(!S||!dlg.open)return
+ const write=can('customers.write'),limit=state.limit
+ const act=(op,title,key)=>write?deviceBtn(cid,op,title,key):''
+ const origin=state.origin||location.origin
+ const info='<p class="hint">VLESS · TCP, Vision, gRPC и XHTTP с TLS или REALITY. Лимит выданных ключей. Ключ можно передать. Физическая привязка и подсчёт подключений отсутствуют.</p>'
+ let body='<strong>'+esc(x.name)+'</strong> '+status(x.status)+info
+ if(!limit){
+  body+='<p>Сейчас используется общий ключ.</p>'+act('enable','Включить отдельные ключи')
+ }else{
+  body+='<p>Занято '+state.devices.length+' из '+limit+' · Общая квота клиента</p>'
+  if(!state.compatible)body+='<p class="error">Нет подходящих включённых узлов в группе клиента.</p>'
+  body+='<div class="actions">'+(state.devices.length<limit?act('issue','Выдать ключ'):'')+act('limit','Изменить лимит')+act('disable','Вернуть общий доступ')+'</div>'
+  body+='<p class="hint">Узлы применят изменения при синхронизации. Состояние узлов смотрите в разделе «Сеть».</p>'
+  for(const d of state.devices){
+   const url=origin+d.subscription
+   body+='<section class="cycle-info"><strong>'+esc(d.name)+'</strong><p class="hint">'+esc(d.id.slice(0,8))+' · '+time(d.issued)+'</p><div class="actions">'+
+     (state.compatible&&x.status==='active'?'<a class="btn" target="_blank" rel="noreferrer" href="'+esc(origin+d.portal)+'">QR и экспорт</a><button class="btn" type="button" data-copy-device="'+esc(url)+'">Копировать ссылку</button>':'')+
+     act('rotate','Заменить',d.id)+act('revoke','Отозвать',d.id)+'</div></section>'
+  }
+ }
+ showWindow('Устройства',body)
+ wc.dataset.limit=limit
+}
+document.addEventListener('click',async e=>{
+ const copy=e.target.closest('[data-copy-device]')
+ if(copy){
+  try{await navigator.clipboard.writeText(copy.dataset.copyDevice);copy.textContent='Скопировано'}
+  catch{showSecret('Ссылка подписки',copy.dataset.copyDevice)}
+  return
+ }
+ const el=e.target.closest('[data-device]')
+ if(!el)return
+ const {client:cid,device:op,key}=el.dataset
+ try{
+  if(op==='open')return await devicePanel(cid)
+  const switching=['enable','disable'].includes(op)
+  let form=switching?'<p>Все прежние ссылки и ключи клиента перестанут действовать. Кабинет будет отключён, ожидающий счёт аннулирован. Выдайте новый код кабинета. Изменения на узлах вступят в силу после синхронизации.</p><label><input type="checkbox" name="confirm" required> Подтверждаю смену доступа</label>':''
+  if(op==='enable')form+='<p>Останутся только поддерживаемые VLESS. После включения выдайте первый ключ.</p>'
+  if(op==='limit'||op==='enable')form+='<label class="field">Лимит ключей<input type="number" name="limit" min="1" max="32" required value="'+(Number(wc.dataset.limit)||2)+'"></label>'
+  if(op==='issue')form+=field('Название устройства','name')
+  if(key)form+='<p>Прежняя ссылка и ключ '+esc(key.slice(0,8))+' перестанут работать. Другие ключи сохранятся.</p>'
+  showWindow(el.textContent,'<div class="stack">'+form+'</div>',async f=>{
+   const b={op}
+   if(switching)b.confirm=f.elements.confirm.checked
+   if(key)b.id=key
+   if(f.elements.limit)b.limit=Number(f.elements.limit.value)
+   if(op==='issue')b.name=f.elements.namedItem('name').value
+   await api('/api/customers/'+cid+'/devices',b)
+   await load()
+   await devicePanel(cid)
+  },'Подтвердить')
+ }catch(error){notify(error.message)}
 })

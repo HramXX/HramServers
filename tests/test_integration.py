@@ -75,6 +75,90 @@ class Integration(unittest.TestCase):
     def plan(self):return self.req('/api/plans',{'name':'Plus','days':30,'price':29900,'description':'Test'})['id']
     def customer(self,p):return self.req('/api/customers',{'name':'Alice <script>','email':'','plan':p,'expires':server.now()+4000,'enabled':True,'note':'test'})['id']
     def node(self):return self.req('/api/nodes',{'name':'North','region':'Test','host':'test.example.invalid','port':8443,'enabled':True})
+    def test_devices(self):
+        from concurrent.futures import ThreadPoolExecutor
+        from unittest.mock import patch
+        self.login();n=self.node();stamp=server.now()
+        u=self.req('/api/customers',dict(name='D',enabled=True,expires=stamp+50000,quota=100))['id']
+        v=self.customer(self.plan())
+        url='/api/customers/'+u;path=url+'/devices';agent='/api/node/'+n['id']
+        shared=self.req(url+'/subscription')['url'].split('/')[-1]
+        h={'Authorization':'Bearer '+n['token']}
+        def users():return self.req(agent+'/config',headers=h)['users']
+        old=next(x['id'] for x in users() if x['customer']==u)
+        def read(d,expected=200):return self.req(d['subscription'],raw=True,expect=expected)
+        self.req(path,dict(op='enable',limit=2),400)
+        self.req(path,dict(op='enable',limit=2,confirm=True))
+        self.req('/s/'+shared,raw=True,expect=404)
+        self.req(url+'/subscription',expect=409)
+        a=self.req(path,dict(op='issue',name='A'))
+        def issue(i):
+            req=urllib.request.Request(self.base+path,data=json.dumps(dict(op='issue',name='B'+str(i))).encode(),headers={'X-Hram-Request':'1','Content-Type':'application/json'})
+            try:
+                with self.client.open(req) as res:return res.status,json.loads(res.read())
+            except urllib.error.HTTPError as e:e.close();return e.code,None
+        with ThreadPoolExecutor(2) as pool:results=sorted(pool.map(issue,range(2)),key=lambda x:x[0])
+        self.assertEqual([r[0] for r in results],[200,409])
+        b=results[0][1]
+        self.req('/api/customers/'+v+'/devices',dict(op='rotate',id=a['id']),409)
+        self.assertNotIn(a['subscription'],str(self.req('/api/state')))
+        k=self.req('/api/access',dict(op='issue',label='test',days=1,scopes=['customers.read','customers.write','stats.read']))['token']
+        for body in [None,dict(op='revoke',id=a['id'])]:self.req(path,body,403,headers={'Authorization':'Bearer '+k})
+        ro=self.req('/api/access',dict(op='issue',label='view',days=1,scopes=['customers.read','customers.secret','stats.read']))['token']
+        view={'Authorization':'Bearer '+ro}
+        self.assertEqual(self.req(path,headers=view)['limit'],2)
+        self.req(path,dict(op='revoke',id=a['id']),403,headers=view)
+        self.req(path,dict(op='limit',limit=1),409)
+        self.req(path,dict(op='limit',limit=33),400)
+        self.req(path,dict(op='limit',limit=2))
+        self.req(path,dict(op='disable'),400)
+        ids={x['customer']:x['id'] for x in users()}
+        self.assertEqual(set(ids),{v,a['id'],b['id']})
+        self.assertNotIn(old,ids.values())
+        for d in (a,b):
+            self.assertIn(ids[d['id']],base64.b64decode(read(d)).decode())
+            for fmt in ('xray','sing-box','mihomo'):
+                data=self.req(d['subscription']+'/'+fmt,raw=True)
+                self.assertIn(ids[d['id']].encode(),data)
+                self.assertNotIn(ids[(a if d==b else b)['id']].encode(),data)
+        for wire in ('vmess','hy2','anytls','tuic','ss2022','pq'):
+            extra=self.req('/api/nodes',dict(name=wire,region='test',host=wire+'.example.invalid',port=443,enabled=True,wire=wire,transport='aead' if wire=='ss2022' else 'tls'))
+            cfg=self.store.node_sync(extra['id'],extra['token'])
+            self.assertEqual([x['customer'] for x in cfg['users']],[v])
+        trojan=self.req('/api/nodes',dict(name='T',region='qa',host='t.example.invalid',port=443,enabled=True,wire='trojan',transport='reality',sni='qa.example.invalid',pub=secrets.token_urlsafe(32),sid='0123456789abcdef'))
+        self.assertEqual([x['customer'] for x in self.store.node_sync(trojan['id'],trojan['token'])['users']],[v])
+        self.assertEqual(len(base64.b64decode(read(a)).decode().splitlines()),1)
+        run=server.uid()
+        def report(x,y):
+            samples=[dict(customer=d['id'],run=run,up=z,down=0) for d,z in ((a,x),(b,y))]
+            self.req(agent+'/report',dict(traffic=samples),headers=h)
+        def usage():return next(c for c in self.req('/api/customers') if c['id']==u)
+        with patch.object(server,'now',return_value=stamp) as clock:
+            self.req(url+'/cycle',dict(op='set',days=1,anchor=stamp-86399))
+            report(50,50);report(50,50)
+            self.assertEqual(usage()['used'],100)
+            self.assertEqual(len(users()),1);read(a,404)
+            clock.return_value+=1
+            self.assertEqual(len(users()),3)
+            new=self.req(path,dict(op='rotate',id=a['id']))
+            read(a,404);read(new);read(b)
+            self.assertNotIn(ids[a['id']],[x['id'] for x in users()])
+            self.req(path,dict(op='revoke',id=new['id']))
+            self.http.store=server.Store(self.store.path)
+            read(new,404);read(b)
+            report(60,70);report(60,70)
+            self.assertEqual((usage()['used'],usage()['lifetime']),(30,130))
+            self.assertEqual(self.req('/api/history?period=24h&customer='+u)['up'],130)
+            self.req(path,dict(op='issue',name='C'))
+            self.req(url+'/rotate',{})
+            read(b,404)
+            rotated=self.req(path)['devices'][0]
+            read(rotated)
+            self.req(path,dict(op='disable',confirm=True))
+            read(rotated,404)
+            read(b,404);self.req('/s/'+shared,raw=True,expect=404)
+            self.assertNotIn(old,[x['id'] for x in users()])
+
     def test_cycle(self):
         from unittest.mock import patch
         from concurrent.futures import ThreadPoolExecutor

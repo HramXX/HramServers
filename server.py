@@ -31,6 +31,9 @@ CREATE TABLE IF NOT EXISTS nodes(id TEXT PRIMARY KEY,name TEXT NOT NULL,region T
 CREATE TABLE IF NOT EXISTS ledger(id TEXT PRIMARY KEY,customer TEXT REFERENCES customers(id) ON DELETE SET NULL,customer_name TEXT NOT NULL,amount INTEGER NOT NULL,note TEXT NOT NULL,created INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS audit(id INTEGER PRIMARY KEY AUTOINCREMENT, action TEXT NOT NULL, description TEXT NOT NULL, created INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS settings(key TEXT PRIMARY KEY,value TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS device_modes(customer TEXT PRIMARY KEY REFERENCES customers(id) ON DELETE CASCADE,slots INTEGER NOT NULL CHECK(slots BETWEEN 1 AND 32));
+CREATE TABLE IF NOT EXISTS devices(id TEXT PRIMARY KEY,customer TEXT NOT NULL REFERENCES customers(id) ON DELETE CASCADE,name TEXT,credential TEXT UNIQUE,secret TEXT UNIQUE,issued INTEGER NOT NULL);
+CREATE INDEX IF NOT EXISTS device_customer ON devices(customer);
 CREATE TABLE IF NOT EXISTS hourly(hour INTEGER,node TEXT,customer TEXT,up INTEGER NOT NULL,down INTEGER NOT NULL,PRIMARY KEY(hour,node,customer)) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS history_start(id INTEGER PRIMARY KEY CHECK(id=1),stamp INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS traffic(node TEXT NOT NULL,run TEXT NOT NULL,customer TEXT NOT NULL,up INTEGER NOT NULL,down INTEGER NOT NULL,PRIMARY KEY(node,run,customer));
@@ -55,6 +58,7 @@ def host(v):
     v=clean(v,253).lower()
     if not re.fullmatch(r'[a-z0-9](?:[a-z0-9.-]*[a-z0-9])?',v) or '..' in v or '.' not in v: raise ValueError('Укажите публичное DNS-имя для TLS')
     return v
+DEVICE_WIRES=('tcp','vision','grpc','xhttp')
 ELIGIBLE="""SELECT * FROM customers WHERE enabled=1 AND (quota=0 OR
     quota+COALESCE((SELECT baseline FROM cycles WHERE customer=customers.id),0)>
     (SELECT COALESCE(SUM(up+down),0) FROM traffic WHERE customer=customers.id)
@@ -174,6 +178,7 @@ class Store:
                 x['status']='paused' if not x['enabled'] else 'expired' if x['expires']<=now() else 'active'
                 usage=c.execute('SELECT COALESCE(SUM(up),0),COALESCE(SUM(down),0) FROM traffic WHERE customer=?',(x['id'],)).fetchone();x['up'],x['down']=usage
                 x.update(self.usage(c,x['id'],sum(usage),stamp))
+                if c.execute('SELECT 1 FROM device_modes WHERE customer=?',(x['id'],)).fetchone():x['individual']=True
                 if x['status']=='active' and x['quota'] and x['used']>=x['quota']:x['status']='limited'
             nodes=self.list(c,'SELECT EXISTS(SELECT 1 FROM reality WHERE node=nodes.id) AS reality,id,name,region,scope,wire,host,port,enabled,heartbeat,revision,error FROM nodes ORDER BY name')
             for x in nodes:
@@ -188,6 +193,54 @@ class Store:
                 x['synced']=bool(x['heartbeat']>now()-90 and not x['error'] and x['revision']==x['expected'])
                 x['status']='paused' if not x['enabled'] else 'online' if x['heartbeat']>now()-90 and not x['error'] else 'error' if x['heartbeat']>now()-90 else 'offline'
             return dict(invoices=self.list(c,"SELECT * FROM invoices ORDER BY created DESC"),customers=customers,nodes=nodes,plans=self.list(c,'SELECT * FROM plans ORDER BY price'),ledger=self.list(c,'SELECT * FROM ledger ORDER BY created DESC'),audit=self.list(c,'SELECT * FROM audit ORDER BY id DESC LIMIT 200'),settings={x['key']:x['value'] for x in c.execute('SELECT * FROM settings')},time=now())
+    def device_list(self,c,cid,links=True):
+        row=c.execute('SELECT slots FROM device_modes WHERE customer=?',(cid,)).fetchone()
+        if not row:return dict(limit=0,devices=[])
+        values=[]
+        for d in c.execute('SELECT * FROM devices WHERE customer=? AND secret IS NOT NULL ORDER BY issued,id',(cid,)):
+            x=dict(id=d['id'],name=d['name'],issued=d['issued'])
+            if links:x.update(subscription='/s/'+d['secret'],portal='/portal/'+d['secret'])
+            values.append(x)
+        ready=c.execute("SELECT 1 FROM nodes n JOIN customers a ON a.id=? WHERE n.enabled=1 AND (n.scope='' OR n.scope=a.team) AND n.wire IN ('tcp','vision','grpc','xhttp') LIMIT 1",(cid,)).fetchone()
+        return dict(limit=row[0],devices=values,compatible=bool(ready))
+
+    def devices(self,c,cid,b):
+        if not c.execute('SELECT 1 FROM customers WHERE id=?',(cid,)).fetchone():raise billing.Fault(404,'Клиент не найден')
+        state=self.device_list(c,cid)
+        if b is None:return state
+        op=b.get('op');slots=state['limit'];ident=None
+        if op in ('enable','disable'):
+            if set(b)!=({'op','confirm','limit'} if op=='enable' else {'op','confirm'}) or b['confirm'] is not True:
+                raise ValueError('Подтвердите смену доступа')
+            if bool(slots)!=(op=='disable'):raise billing.Fault(409,'Режим уже изменён')
+            if op=='enable':
+                c.execute('INSERT INTO device_modes VALUES(?,?)',(cid,integer(b['limit'],1,32)))
+            else:
+                c.execute('DELETE FROM device_modes WHERE customer=?',(cid,))
+                c.execute('UPDATE devices SET secret=NULL,credential=NULL,name=NULL WHERE customer=?',(cid,))
+            # Existing secret-change triggers invalidate cabinet access and pending orders.
+            c.execute('UPDATE customers SET credential=?,secret=? WHERE id=?',(uid(),token(),cid))
+            self.keys(c,cid)
+        elif not slots:raise billing.Fault(409,'Включите отдельные ключи')
+        elif op=='limit' and set(b)=={'op','limit'}:
+            size=integer(b['limit'],1,32)
+            if size<len(state['devices']):raise billing.Fault(409,'Сначала отзовите лишние ключи')
+            c.execute('UPDATE device_modes SET slots=? WHERE customer=?',(size,cid))
+        elif op=='issue' and set(b)=={'op','name'}:
+            if len(state['devices'])>=slots:raise billing.Fault(409,'Все места заняты')
+            ident=uid()
+            c.execute('INSERT INTO devices VALUES(?,?,?,?,?,?)',(ident,cid,clean(b['name'],64),uid(),token(),now()))
+        elif op in ('rotate','revoke') and set(b)=={'op','id'} and isinstance(b['id'],str):
+            ident=b['id']
+            if not any(x['id']==ident for x in state['devices']):raise billing.Fault(409,'Ключ недоступен')
+            if op=='rotate':
+                c.execute('UPDATE devices SET credential=?,secret=?,issued=? WHERE id=?',(uid(),token(),now(),ident))
+            else:c.execute('UPDATE devices SET secret=NULL,credential=NULL,name=NULL WHERE id=?',(ident,))
+        else:raise ValueError('Проверьте действие')
+        self.audit(c,'Устройства · '+op,cid+' '+(ident or ''))
+        if op in ('issue','rotate'):return next(x for x in self.device_list(c,cid)['devices'] if x['id']==ident)
+        return dict(ok=True)
+
     def keys(self,c,key):
         c.execute('INSERT INTO anytls_keys VALUES(?,?) ON CONFLICT(customer) DO UPDATE SET credential=excluded.credential',(key,uid()))
         c.execute('INSERT INTO tuic_keys VALUES(?,?,?) ON CONFLICT(customer) DO UPDATE SET identity=excluded.identity,password=excluded.password',(key,uid(),token()))
@@ -271,7 +324,11 @@ class Store:
                     days=integer(b.get('days'),1,3650)
                     c.execute('UPDATE customers SET expires=? WHERE id=?',(max(now(),a['expires'])+days*86400,ident))
                 elif action=='toggle':c.execute('UPDATE customers SET enabled=1-enabled WHERE id=?',(ident,))
-                elif action=='rotate':c.execute('UPDATE customers SET secret=?,credential=? WHERE id=?',(token(),uid(),ident));self.keys(c,ident)
+                elif action=='rotate':
+                    c.execute('UPDATE customers SET secret=?,credential=? WHERE id=?',(token(),uid(),ident))
+                    self.keys(c,ident)
+                    for d in self.device_list(c,ident)['devices']:
+                        c.execute('UPDATE devices SET secret=?,credential=?,issued=? WHERE id=?',(token(),uid(),now(),d['id']))
                 elif action=='delete':c.execute('DELETE FROM customers WHERE id=?',(ident,))
                 else:raise ValueError('Неизвестная операция')
                 self.audit(c,{'renew':'Продление','toggle':'Статус доступа','rotate':'Ключи заменены','delete':'Клиент удалён'}[action],a['name']);return {}
@@ -329,12 +386,15 @@ class Store:
         with self.db() as c:
             if not c.in_transaction:c.execute('BEGIN')
             stamp=now()
-            a=c.execute(ELIGIBLE+' AND secret=?',(stamp,secret)).fetchone()
+            device=c.execute('SELECT d.* FROM devices d JOIN device_modes m USING(customer) WHERE secret=?',(secret,)).fetchone()
+            if device:a=c.execute(ELIGIBLE+' AND id=?',(stamp,device['customer'])).fetchone()
+            else:a=c.execute(ELIGIBLE+' AND secret=? AND id NOT IN (SELECT customer FROM device_modes)',(stamp,secret)).fetchone()
             if not a or not a['enabled'] or a['expires']<=now():return None
             keys=c.execute('SELECT * FROM protocol_keys WHERE customer=?',(a['id'],)).fetchone()
             links=[];targets=[]
             for n in c.execute('SELECT * FROM nodes WHERE enabled=1 AND (scope="" OR scope=?) ORDER BY name',(a['team'],)):
-                credential=a['credential']
+                if device and n['wire'] not in DEVICE_WIRES:continue
+                credential=device['credential'] if device else a['credential']
                 opts=dict(encryption='none',security='tls',sni=n['host'],type='tcp')
                 profile=c.execute('SELECT sni,pub,sid FROM reality WHERE node=?',(n['id'],)).fetchone()
                 if n['wire']=='pq':
@@ -371,6 +431,7 @@ class Store:
                     continue
                 links.append(f"vless://{credential}@{n['host']}:{n['port']}?{query}#{urllib.parse.quote(n['name'])}")
             used=c.execute("SELECT COALESCE(SUM(up+down),0) FROM traffic WHERE customer=?",(a['id'],)).fetchone()[0]
+            if device and not links:return None
             return dict(name=a['name'],expires=a['expires'],links=links,targets=targets,quota=a['quota'],invite=a['id'],**self.usage(c,a['id'],used,stamp))
     def node_sync(self,ident,t,b=None):
         with self.db() as c:
@@ -397,7 +458,12 @@ class Store:
                 c.execute('DELETE FROM hourly WHERE hour<?',(stamp//86400*86400-89*86400,))
                 for item in samples:
                     customer=str(uuid.UUID(item['customer'])); run=str(uuid.UUID(item['run']))
-                    if not c.execute('SELECT id FROM customers WHERE id=?',(customer,)).fetchone():continue
+                    device=c.execute('SELECT customer FROM devices WHERE id=?',(customer,)).fetchone()
+                    if device:
+                        # Include the meter UUID even after revocation. Two keys may share one Xray run.
+                        run+=':'+customer
+                        customer=device['customer']
+                    elif not c.execute('SELECT id FROM customers WHERE id=?',(customer,)).fetchone():continue
                     up=integer(item['up'],0,10**15);down=integer(item['down'],0,10**15)
                     # Snapshot before the first accepted sample of a new period.
                     due=c.execute('SELECT days,anchor FROM cycles WHERE customer=? AND boundary<=?',(customer,stamp)).fetchone()
@@ -419,6 +485,15 @@ class Store:
     def configuration(self,c,n,stamp=None):
         if stamp is None:stamp=now()
         users=self.list(c,'SELECT credential AS id,id AS customer,expires FROM ('+ELIGIBLE+') WHERE expires>? AND (?="" OR team=?) ORDER BY credential',(stamp,stamp,n["scope"],n["scope"])) if n['enabled'] else []
+        if users:
+            modes={x[0] for x in c.execute('SELECT customer FROM device_modes')}
+            if modes:
+                allowed={u['customer']:u['expires'] for u in users if u['customer'] in modes}
+                users=[u for u in users if u['customer'] not in modes]
+                if allowed and n['wire'] in DEVICE_WIRES:
+                    for d in c.execute('SELECT * FROM devices WHERE secret IS NOT NULL ORDER BY id'):
+                        if d['customer'] in allowed:
+                            users.append(dict(id=d['credential'],customer=d['id'],expires=allowed[d['customer']]))
         if users and n['wire']=='pq':
             pq=c.execute('SELECT salt FROM pq_nodes WHERE node=?',(n['id'],)).fetchone()
             for u in users:u['id']=pq_id(pq,u['id'])
@@ -675,9 +750,22 @@ class HTTP(http.server.BaseHTTPRequestHandler):
         if method=='POST' and path=='/api/invoices':
             access.guard(p,'finance.write')
             return self.respond(200,s.invoice(self.body()))
+        if method in ('GET','POST') and re.fullmatch(r'/api/customers/[a-f0-9-]+/devices',path):
+            access.guard(p,'customers.secret')
+            if method=='POST':access.guard(p,'customers.write')
+            body=self.body() if method=='POST' else None
+            cid=path.split('/')[3]
+            with s.db() as c:
+                result=s.devices(c,cid,body)
+                if body is None:
+                    result['origin']=c.execute("SELECT value FROM settings WHERE key='public_url'").fetchone()[0] or self.server.origin
+                    s.audit(c,'Выданы ссылки устройств',cid)
+            return self.respond(200,result)
         if method=='GET' and re.fullmatch(r'/api/customers/[a-f0-9-]+/subscription',path):
             access.guard(p,'customers.secret')
             with s.db() as c:
+                if c.execute('SELECT 1 FROM device_modes WHERE customer=?',(path.split('/')[3],)).fetchone():
+                    raise billing.Fault(409,'Выберите ключ устройства')
                 a=c.execute('SELECT secret FROM customers WHERE id=?',(path.split('/')[3],)).fetchone()
                 if not a:return self.respond(404,{'error':'Клиент не найден'})
                 s.audit(c,'Выдана ссылка',path.split('/')[3])
