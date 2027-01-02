@@ -73,6 +73,8 @@ def main(device_test=None):
                 runner.reality=dict(sni='local.example',private=private,pub=pub,sid='1234567812345678',target='127.0.0.1:'+str(srv.server_port))
                 profile_node.set_profile(s.path,n['id'],'local.example',pub,'1234567812345678')
                 p=agent.config()
+            if device_test and wire in ('trojan','vmess','pq','ss2022'):
+                return device_test(s,c['id'],srv,agent,runner,d,cert,origin,socksport,prefix,wire)
             # Exercise service entry and a real empty-user Xray -test without public listeners.
             import node_setup,types,hashlib
             from unittest.mock import patch

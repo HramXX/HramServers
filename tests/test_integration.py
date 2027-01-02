@@ -121,13 +121,34 @@ class Integration(unittest.TestCase):
                 data=self.req(d['subscription']+'/'+fmt,raw=True)
                 self.assertIn(ids[d['id']].encode(),data)
                 self.assertNotIn(ids[(a if d==b else b)['id']].encode(),data)
+        profiles={}
         for wire in ('vmess','hy2','anytls','tuic','ss2022','pq'):
             extra=self.req('/api/nodes',dict(name=wire,region='test',host=wire+'.example.invalid',port=443,enabled=True,wire=wire,transport='aead' if wire=='ss2022' else 'tls'))
             cfg=self.store.node_sync(extra['id'],extra['token'])
-            self.assertEqual([x['customer'] for x in cfg['users']],[v])
+            if wire in ('hy2','anytls','tuic'):
+                self.assertEqual([x['customer'] for x in cfg['users']],[v])
+            else:
+                self.assertEqual(len(cfg['users']),3)
+                profiles[wire]=extra
+                if wire=='pq':
+                    self.store.node_sync(extra['id'],extra['token'],dict(runtime='running',binary='26.12.31',pq=secrets.token_urlsafe(1184)))
         trojan=self.req('/api/nodes',dict(name='T',region='qa',host='t.example.invalid',port=443,enabled=True,wire='trojan',transport='reality',sni='qa.example.invalid',pub=secrets.token_urlsafe(32),sid='0123456789abcdef'))
-        self.assertEqual([x['customer'] for x in self.store.node_sync(trojan['id'],trojan['token'])['users']],[v])
-        self.assertEqual(len(base64.b64decode(read(a)).decode().splitlines()),1)
+        profiles['trojan']=trojan
+        def keys():
+            return {wire:{x['customer']:x['id'] for x in self.store.node_sync(p['id'],p['token'])['users']} for wire,p in profiles.items()}
+        before=keys()
+        for d,other in ((a,b),(b,a)):
+            self.assertEqual(len({ids[d['id']],*[k[d['id']] for k in before.values()]}),5)
+            self.assertEqual(len(base64.b64decode(read(d)).decode().splitlines()),5)
+            for wire,p in profiles.items():
+                values=before[wire]
+                for fmt in ('xray','sing-box','mihomo'):
+                    if wire=='pq' and fmt!='xray':
+                        self.req(d['subscription']+'/'+fmt+'/'+p['id'],expect=404,raw=True)
+                        continue
+                    raw=self.req(d['subscription']+'/'+fmt+'/'+p['id'],raw=True)
+                    self.assertIn(values[d['id']].encode(),raw)
+                    for foreign in (v,other['id']):self.assertNotIn(values[foreign].encode(),raw)
         run=server.uid()
         def report(x,y):
             samples=[dict(customer=d['id'],run=run,up=z,down=0) for d,z in ((a,x),(b,y))]
@@ -142,6 +163,9 @@ class Integration(unittest.TestCase):
             self.assertEqual(len(users()),3)
             new=self.req(path,dict(op='rotate',id=a['id']))
             read(a,404);read(new);read(b)
+            for wire,values in keys().items():
+                self.assertNotEqual(values[a['id']],before[wire][a['id']])
+                for keep in (v,b['id']):self.assertEqual(values[keep],before[wire][keep])
             self.assertNotIn(ids[a['id']],[x['id'] for x in users()])
             self.req(path,dict(op='revoke',id=new['id']))
             self.http.store=server.Store(self.store.path)
@@ -149,7 +173,15 @@ class Integration(unittest.TestCase):
             report(60,70);report(60,70)
             self.assertEqual((usage()['used'],usage()['lifetime']),(30,130))
             self.assertEqual(self.req('/api/history?period=24h&customer='+u)['up'],130)
+            for wire,p in profiles.items():
+                self.assertNotIn(a['id'],keys()[wire])
+                for _ in range(2):
+                    self.store.node_sync(p['id'],p['token'],dict(traffic=[dict(customer=d['id'],run=run,up=8,down=1) for d in (a,b)]))
+            self.assertEqual((usage()['used'],usage()['lifetime']),(102,202))
+            self.assertEqual(self.req('/api/history?period=24h&customer='+u)['down'],8)
+            self.assertEqual(len(users()),1)
             self.req(path,dict(op='issue',name='C'))
+            self.req(url+'/cycle',dict(op='reset'))
             self.req(url+'/rotate',{})
             read(b,404)
             rotated=self.req(path)['devices'][0]
@@ -158,6 +190,10 @@ class Integration(unittest.TestCase):
             read(rotated,404)
             read(b,404);self.req('/s/'+shared,raw=True,expect=404)
             self.assertNotIn(old,[x['id'] for x in users()])
+            with self.store.db() as db:self.assertEqual(db.execute('SELECT COUNT(*) FROM device_protocols').fetchone()[0],0)
+            for wire,values in keys().items():
+                self.assertEqual(set(values),{u,v})
+                self.assertNotIn(values[u],before[wire].values())
 
     def test_cycle(self):
         from unittest.mock import patch

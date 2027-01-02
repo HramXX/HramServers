@@ -593,7 +593,7 @@ async function devicePanel(cid){
  const write=can('customers.write'),limit=state.limit
  const act=(op,title,key)=>write?deviceBtn(cid,op,title,key):''
  const origin=state.origin||location.origin
- const info='<p class="hint">VLESS · TCP, Vision, gRPC и XHTTP с TLS или REALITY. Лимит выданных ключей. Ключ можно передать. Физическая привязка и подсчёт подключений отсутствуют.</p>'
+ const info='<p class="hint">VLESS TCP, Vision, gRPC и XHTTP с TLS или REALITY. Также VLESS PQ (Xray), Trojan REALITY, VMess TLS и Shadowsocks 2022 (AEAD без TLS). Лимит выданных ключей. Ключ можно передать. Физическая привязка и подсчёт подключений отсутствуют.</p>'
  let body='<strong>'+esc(x.name)+'</strong> '+status(x.status)+info
  if(!limit){
   body+='<p>Сейчас используется общий ключ.</p>'+act('enable','Включить отдельные ключи')
@@ -626,7 +626,7 @@ document.addEventListener('click',async e=>{
   if(op==='open')return await devicePanel(cid)
   const switching=['enable','disable'].includes(op)
   let form=switching?'<p>Все прежние ссылки и ключи клиента перестанут действовать. Кабинет будет отключён, ожидающий счёт аннулирован. Выдайте новый код кабинета. Изменения на узлах вступят в силу после синхронизации.</p><label><input type="checkbox" name="confirm" required> Подтверждаю смену доступа</label>':''
-  if(op==='enable')form+='<p>Останутся только поддерживаемые VLESS. После включения выдайте первый ключ.</p>'
+  if(op==='enable')form+='<p>Останутся только поддерживаемые профили Xray. Hysteria2, TUIC и AnyTLS отключатся. После включения выдайте первый ключ.</p>'
   if(op==='limit'||op==='enable')form+='<label class="field">Лимит ключей<input type="number" name="limit" min="1" max="32" required value="'+(Number(wc.dataset.limit)||2)+'"></label>'
   if(op==='issue')form+=field('Название устройства','name')
   if(key)form+='<p>Прежняя ссылка и ключ '+esc(key.slice(0,8))+' перестанут работать. Другие ключи сохранятся.</p>'
