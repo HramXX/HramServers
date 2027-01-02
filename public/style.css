@@ -230,3 +230,7 @@ input:not([type=checkbox]),textarea,select{font-size:16px}
 .traffic-rows{max-height:165px;overflow:auto;scrollbar-width:thin}
 #traffic-data svg{display:block;width:100%;height:100px}
 @media(max-width:560px){.traffic-filters{grid-template-columns:repeat(2,minmax(0,1fr))}.traffic-filters>:first-child{grid-column:1/-1}.traffic-row{font-size:11px;gap:3px}}
+
+.cycle-info{padding:16px;background:#192129;border:1px solid #34444b;border-radius:10px;margin:12px 0;line-height:1.6}
+.cycle-info .actions{flex-wrap:wrap}.cycle-info .btn{white-space:normal;height:auto;min-height:36px}
+input[name=anchor]{max-width:100%;min-width:0}

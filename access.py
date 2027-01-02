@@ -98,7 +98,7 @@ def restrict(p,data):
         if 'plans.read' not in p.scopes:
             x.pop('plan',None);x.pop('plan_name',None)
         if 'stats.read' not in p.scopes:
-            for k in ('up','down','invites'):x.pop(k,None)
+            for k in ('up','down','invites','lifetime','used','cycle'):x.pop(k,None)
     for x in data['nodes']:
         if 'stats.read' not in p.scopes:
             for k in ('up','down','eligible'):x.pop(k,None)
@@ -226,8 +226,15 @@ def openapi(p,version):
         op['description']='Дополнительно требуется customers.read или nodes.read. Фильтр требует чтения соответствующего раздела. Время Unix в секундах, объём в байтах. first — первый образец панели. Пропуски не означают нулевой расход.'
         op['parameters']=[{'name':'period','in':'query','required':True,'schema':dict(type='string',enum=['24h','7d','30d','90d'])}]+[{'name':k,'in':'query','schema':ident} for k in dimensions]
         op['responses']['400']=response('Недопустимый период или фильтр',obj(error=text))
+    route('customers/{id}/cycle','Период квоты · anchor в секундах Unix UTC, не позже текущего времени','customers.write stats.read',
+          obj(used=number,lifetime=number,cycle={'type':['object','null']}),dict(oneOf=[
+          dict(obj(op=dict(text,const='set'),days=dict(number,minimum=1,maximum=365),anchor=dict(number,minimum=0)),required=['op','days','anchor'],additionalProperties=False),
+          dict(obj(op=dict(text,enum=['reset','lifetime'])),required=['op'],additionalProperties=False)]))
+    customer_schema=obj(id=ident,name=text,expires=number,quota=number,team=text)
+    if 'stats.read' in p.scopes:
+        customer_schema['properties'].update(used=number,lifetime=number,cycle=dict(type=['object','null'],properties=dict(days=number,anchor=number,since=number,next=number)))
     sections={
-        'customers':('Клиенты',many(obj(id=ident,name=text,expires=number,quota=number,team=text))),
+        'customers':('Клиенты',many(customer_schema)),
         'plans':('Тарифы',many(obj(id=ident,name=text,days=days,price=number))),
         'nodes':('Узлы',many(obj(id=ident,name=text,host=text,port=number,wire=text))),
         'queue':('Истекшие и истекающие за 7 дней',many(obj(id=ident,name=text,expires=number,handled={"type":["integer","null"]}))),

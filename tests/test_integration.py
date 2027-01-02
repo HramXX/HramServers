@@ -75,6 +75,67 @@ class Integration(unittest.TestCase):
     def plan(self):return self.req('/api/plans',{'name':'Plus','days':30,'price':29900,'description':'Test'})['id']
     def customer(self,p):return self.req('/api/customers',{'name':'Alice <script>','email':'','plan':p,'expires':server.now()+4000,'enabled':True,'note':'test'})['id']
     def node(self):return self.req('/api/nodes',{'name':'North','region':'Test','host':'test.example.invalid','port':8443,'enabled':True})
+    def test_cycle(self):
+        from unittest.mock import patch
+        from concurrent.futures import ThreadPoolExecutor
+        self.login();n=self.node();run=server.uid()
+        start=server.now()
+        cid=self.req('/api/customers',dict(name='Cycle',quota=100,expires=start+500000,enabled=True))['id']
+        base='/api/customers/'+cid
+        path=base+'/cycle'
+        agent='/api/node/'+n['id']
+        def sync(up,down=0,status=200):
+            return self.req(agent+'/report',dict(traffic=[dict(run=run,customer=cid,up=up,down=down)]),status,headers={'Authorization':'Bearer '+n['token']})
+        def state():return self.req('/api/customers')[0]
+        def check(active,used):
+            x=state()
+            self.assertEqual(x['status'],'active' if active else 'limited')
+            self.assertEqual(x['used'],used)
+            self.assertEqual(bool(self.req(agent+'/config',headers={'Authorization':'Bearer '+n['token']})['users']),active)
+            secret=self.req(base+'/subscription')['url'].split('/')[-1]
+            data=self.req('/api/subscription/'+secret,expect=200 if active else 404)
+            self.req('/s/'+secret,expect=200 if active else 404,raw=True)
+            if active:self.assertEqual(data['used'],used)
+        with patch.object(server,'now',return_value=start) as clock:
+            sync(100);check(False,100)
+            self.req(path,dict(op='set',days=1,anchor=start-86390))
+            check(True,0)
+            sync(190,9);check(True,99)
+            clock.return_value+=9;sync(191,9);check(False,100)
+            clock.return_value+=1;check(True,0)
+            self.http.store=server.Store(self.store.path)
+            self.req(agent+'/report',dict(traffic=[dict(run=run,customer=cid,up=i,down=9) for i in [500,-1]]),400,headers={'Authorization':'Bearer '+n['token']})
+            check(True,0)
+            sync(191,9);sync(50,5)
+            with ThreadPoolExecutor(4) as pool:list(pool.map(lambda i:sync(200+i,20-i),range(4)))
+            check(True,23)
+            old=n['token'];new=self.req('/api/nodes/'+n['id']+'/rotate',{})
+            sync(999,status=401);n.update(new)
+            self.req(base+'/rotate',{});sync(203,20);check(True,23)
+            self.req(path,dict(op='reset'));check(True,0)
+            self.assertEqual(state()['cycle']['next'],start+86410)
+            sync(204,20);check(True,1)
+            clock.return_value+=2*86400
+            sync(205,21);check(True,2)
+            self.req(path,dict(op='lifetime'));check(False,226)
+            self.assertEqual(self.req('/api/history?period=7d')['up'],205)
+
+    def test_cycle_access(self):
+        self.login();cid=self.customer(self.plan())
+        path='/api/customers/'+cid+'/cycle'
+        def key(*rights):
+            k=self.req('/api/access',dict(op='issue',label='cycle',days=1,scopes=['customers.read',*rights]))
+            return {'Authorization':'Bearer '+k['token']}
+        body=dict(op='set',days=365,anchor=server.now())
+        for h in (key('stats.read'),key('customers.write')):
+            self.req(path,body,403,headers=h)
+        for values in [dict(days=0),dict(days=366),dict(days=True),dict(anchor=server.now()+5000),dict(baseline=0)]:
+            self.req(path,dict(body,**values),400)
+        self.req(path,body,headers=key('stats.read','customers.write'))
+        x=self.req('/api/customers',headers=key())[0]
+        self.assertFalse({'cycle','used','up','down'} & x.keys())
+        self.assertEqual(self.req('/api/customers',headers=key('stats.read'))[0]['cycle']['days'],365)
+
     def test_history(self):
         from unittest.mock import patch
         from concurrent.futures import ThreadPoolExecutor

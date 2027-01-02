@@ -41,6 +41,34 @@ class Billing(unittest.TestCase):
     def control(self,**kw):return self.call('/api/billing',kw,self.a)
     def promo(self,**changes):
         return self.control(**dict(dict(op='promo-create',kind='percent',value=15,days=7,total=1,personal=1,plan=''),**changes))
+    def test_cycle_billing(self):
+        n=self.s.change('nodes',None,dict(name='Test',host='test.example.invalid',port=443,region='Test',enabled=True))
+        run=server.uid()
+        def send(amount):
+            self.s.node_sync(n['id'],n['token'],dict(traffic=[dict(customer=u,run=run,up=amount,down=0) for u in self.users]))
+        def info(client):return self.call('/api/cabinet',client=client)
+        send(4000)
+        stamp=server.now()
+        path='/api/customers/'+self.users[0]+'/cycle'
+        self.call(path,dict(op='set',days=1,anchor=stamp-86000),self.a)
+        self.assertFalse(info(self.b)['active'])
+        send(4080)
+        self.hook(lab_provider.event(self.order()))
+        self.assertTrue(info(self.b)['active'])
+        self.assertEqual(info(self.b)['used'],80)
+        send(8000)
+        self.hook(lab_provider.event(self.order(self.alt)))
+        x=info(self.b)
+        self.assertEqual((x['used'],x['lifetime'],x['active']),(4000,8000,False))
+        self.assertNotIn('subscription',x)
+        with patch.object(billing,'now',return_value=stamp+400):
+            x=info(self.b)
+            self.assertEqual(x['used'],0)
+            self.assertIn('subscription',x)
+        self.call(path,dict(op='reset'),self.a)
+        self.assertEqual(info(self.other)['used'],8000)
+        self.assertIsNone(info(self.other)['cycle'])
+
     def test_discount(self):
         p=self.promo(plan=self.p,total=2)
         quote='/api/cabinet/quote';orders='/api/cabinet/orders'

@@ -3,7 +3,7 @@ const main=document.querySelector('main'),alertBox=document.querySelector('[role
 const esc=x=>String(x).replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;').replaceAll('"','&quot;')
 const date=t=>new Date(t*1000).toLocaleString('ru-RU')
 const money=x=>(x/100).toLocaleString('ru-RU',{style:'currency',currency:'RUB'})
-const size=x=>(x/1073741824).toLocaleString('ru-RU',{maximumFractionDigits:3})+' ГиБ'
+const size=x=>x<1048576?x.toLocaleString('ru-RU')+' Б':(x/1073741824).toLocaleString('ru-RU',{maximumFractionDigits:3})+' ГиБ'
 const state={pending:'Ожидает подтверждения',paid:'Оплачен на стенде',expired:'Срок истёк',cancelled:'Отменён',failed:'Ошибка оплаты',invalidated:'Условия изменились'}
 const notes={paid:'Подписка обновлена на стенде',expired:'Срок подписки истёк',soon:'До окончания подписки осталось не более недели'}
 let data,busy=false
@@ -26,7 +26,8 @@ async function refresh(){
  main.innerHTML=`<div class="row"><strong>${esc(x.name)}</strong><button data-op="refresh">Обновить</button><button data-op="logout">Выйти</button></div>
  <section class="hero"><b>${x.active?'Доступ активен':!x.enabled?'Приостановлено владельцем':x.expires<=x.stamp?'Срок истёк':'Квота исчерпана'}</b>
  <h1>${esc(plan?.name||'Без тарифа')}</h1><p>Срок действия до ${date(x.expires)}</p>
- Использовано ${size(x.used)} · ${x.quota?'осталось '+size(Math.max(0,x.quota-x.used)):'без лимита'}
+ ${x.cycle?'<p>За всё время · '+size(x.lifetime)+'<br>Следующий сброс · '+new Date(x.cycle.next*1000).toISOString().slice(0,19).replace('T',' ')+' UTC</p>':''}
+ ${x.cycle?'За период ('+x.cycle.days+' сут.)':'Использовано'} ${size(x.used)} · ${x.quota?'осталось '+size(Math.max(0,x.quota-x.used)):'без лимита'}
  ${x.quota?'<progress max="'+Number(x.quota)+'" value="'+Number(x.used)+'"></progress>':''}
  ${x.active?'<hr><div class="row"><a href="'+esc(x.portal)+'">Настроить подключение и QR</a><button data-op="copy">Копировать ссылку подписки</button></div>':''}</section>
  <section><h2>Тарифы</h2><p>${x.options.checkout?'Тестовый стенд · без списания денег. После подтверждения тариф изменится сразу, срок добавится к оставшемуся. Расход трафика сохраняется.':'Оплата недоступна. Для смены тарифа или продления обратитесь к владельцу.'}</p>

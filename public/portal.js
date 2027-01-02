@@ -52,8 +52,9 @@ function layout(data){
  panel.append(el('h2','','Ссылка подписки'),choices,summary,output);
  if(data.links.length)formats.disabled=false;
  else {formats.disabled=true;target.disabled=true;summary.textContent='Настройки появятся после назначения сервера.'}
- const mib=n=>(n/1048576).toLocaleString('ru-RU',{maximumFractionDigits:3})+' МиБ'
- panel.append(el('p','muted','Трафик · '+mib(data.used)+(data.quota?' из '+mib(data.quota):' без лимита')),el('h2','','Код приглашения'),el('div','token',data.invite))
+ const mib=n=>n<1048576?n.toLocaleString('ru-RU')+' Б':(n/1048576).toLocaleString('ru-RU',{maximumFractionDigits:3})+' МиБ'
+ if(data.cycle)panel.append(el('p','muted','За всё время · '+mib(data.lifetime)+' · Следующий сброс '+new Date(data.cycle.next*1000).toISOString().slice(0,19).replace('T',' ')+' UTC'))
+ panel.append(el('p','muted',(data.cycle?'За период · ':'Трафик · ' )+mib(data.used)+(data.quota?' из '+mib(data.quota):' без лимита')),el('h2','','Код приглашения'),el('div','token',data.invite))
  const nodes=el('section','block stack');nodes.append(el('h2','','Точки подключения'));
  if(!data.links.length)nodes.append(el('p','muted','Серверов пока нет.'));
  data.links.forEach((link,i)=>{

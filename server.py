@@ -55,6 +55,10 @@ def host(v):
     v=clean(v,253).lower()
     if not re.fullmatch(r'[a-z0-9](?:[a-z0-9.-]*[a-z0-9])?',v) or '..' in v or '.' not in v: raise ValueError('Укажите публичное DNS-имя для TLS')
     return v
+ELIGIBLE="""SELECT * FROM customers WHERE enabled=1 AND (quota=0 OR
+    quota+COALESCE((SELECT baseline FROM cycles WHERE customer=customers.id),0)>
+    (SELECT COALESCE(SUM(up+down),0) FROM traffic WHERE customer=customers.id)
+    OR EXISTS(SELECT 1 FROM cycles WHERE customer=customers.id AND boundary<=?))"""
 class Store:
     def __init__(self,path,lab_key=None):
         self.path=path
@@ -87,8 +91,13 @@ class Store:
                 if column not in [row[1] for row in c.execute(f"PRAGMA table_info({table})")]:
                     c.execute(f"ALTER TABLE {table} ADD COLUMN {column} {kind} NOT NULL")
             c.execute("CREATE INDEX IF NOT EXISTS by_customer ON traffic(customer)")
-            c.execute("""CREATE VIEW IF NOT EXISTS eligible AS SELECT * FROM customers
-                WHERE enabled=1 AND (quota=0 OR quota>(SELECT COALESCE(SUM(up+down),0) FROM traffic WHERE customer=customers.id))""")
+            c.execute("""CREATE TABLE IF NOT EXISTS cycles(customer TEXT PRIMARY KEY REFERENCES customers(id) ON DELETE CASCADE,
+                days INTEGER NOT NULL CHECK(days BETWEEN 1 AND 365),anchor INTEGER NOT NULL,boundary INTEGER NOT NULL,
+                since INTEGER NOT NULL,baseline INTEGER NOT NULL)""")
+            view=c.execute("SELECT sql FROM sqlite_master WHERE type='view' AND name='eligible'").fetchone()
+            if not view or 'cycles' not in view[0]:
+                c.execute('DROP VIEW IF EXISTS eligible')
+                c.execute('CREATE VIEW eligible AS '+ELIGIBLE.replace('?', "CAST(strftime('%s','now') AS INTEGER)"))
             c.execute("INSERT OR IGNORE INTO settings VALUES('company','HramServers')")
             c.execute("INSERT OR IGNORE INTO settings VALUES('public_url','')")
     @contextmanager
@@ -117,8 +126,46 @@ class Store:
         actor=actor or (principal.actor if principal else 'local-cli')
         c.execute('INSERT INTO audit(action,description,created,actor) VALUES(?,?,?,?)',(a,d,now(),actor))
     def list(self,c,query,args=()):return [dict(x) for x in c.execute(query,args)]
+    @staticmethod
+    def total(c,cid):
+        return c.execute('SELECT COALESCE(SUM(up+down),0) FROM traffic WHERE customer=?',(cid,)).fetchone()[0]
+
+    def usage(self,c,cid,total,stamp):
+        row=c.execute('SELECT * FROM cycles WHERE customer=?',(cid,)).fetchone()
+        if not row:return dict(used=total,lifetime=total,cycle=None)
+        span=row['days']*86400
+        elapsed=stamp>=row['boundary']
+        boundary=row['boundary']+((stamp-row['boundary'])//span+1)*span if elapsed else row['boundary']
+        return dict(used=0 if elapsed else total-row['baseline'],lifetime=total,
+                    cycle=dict(days=row['days'],anchor=row['anchor'],next=boundary,
+                               since=boundary-span if elapsed else row['since']))
+
+    def cycle(self,c,cid,b):
+        op=b.get('op');stamp=now()
+        if not c.execute('SELECT 1 FROM customers WHERE id=?',(cid,)).fetchone():raise ValueError('Клиент не найден')
+        old=c.execute('SELECT * FROM cycles WHERE customer=?',(cid,)).fetchone()
+        total=self.total(c,cid)
+        if op=='lifetime' and set(b)=={'op'}:
+            c.execute('DELETE FROM cycles WHERE customer=?',(cid,))
+        else:
+            if op=='set' and set(b)=={'op','days','anchor'}:
+                days=integer(b['days'],1,365)
+                anchor=integer(b['anchor'],0,stamp)
+                if old and (days,anchor)==(old['days'],old['anchor']):
+                    return self.usage(c,cid,total,stamp)
+            elif op=='reset' and old and set(b)=={'op'}:
+                days,anchor=old['days'],old['anchor']
+            else:raise ValueError('Проверьте режим и период квоты')
+            span=days*86400
+            boundary=anchor+((stamp-anchor)//span+1)*span
+            c.execute('INSERT OR REPLACE INTO cycles VALUES(?,?,?,?,?,?)',(cid,days,anchor,boundary,stamp,total))
+        self.audit(c,{'set':'Период квоты','reset':'Сброс расхода','lifetime':'Накопительная квота'}[op],cid)
+        return self.usage(c,cid,total,stamp)
+
     def report(self):
         with self.db() as c:
+            if not c.in_transaction:c.execute("BEGIN")
+            stamp=now()
             customers=self.list(c,'SELECT customers.id,customers.name,(SELECT sponsor FROM referrals WHERE customer=customers.id) AS sponsor,(SELECT COUNT(*) FROM referrals WHERE sponsor=customers.id) AS invites,team,quota,email,plan,expires,enabled,note,created,plans.name AS plan_name FROM customers LEFT JOIN plans ON plans.id=customers.plan ORDER BY customers.created DESC,customers.name')
             marks={r['customer']:r for r in c.execute('SELECT * FROM reminders')}
             for x in customers:
@@ -126,12 +173,13 @@ class Store:
                 x['handled']=mark['marked'] if mark and mark['expiry']==x['expires'] and mark['expired']==int(x['expires']<=now()) else None
                 x['status']='paused' if not x['enabled'] else 'expired' if x['expires']<=now() else 'active'
                 usage=c.execute('SELECT COALESCE(SUM(up),0),COALESCE(SUM(down),0) FROM traffic WHERE customer=?',(x['id'],)).fetchone();x['up'],x['down']=usage
-                if x['status']=='active' and x['quota'] and sum(usage)>=x['quota']:x['status']='limited'
+                x.update(self.usage(c,x['id'],sum(usage),stamp))
+                if x['status']=='active' and x['quota'] and x['used']>=x['quota']:x['status']='limited'
             nodes=self.list(c,'SELECT EXISTS(SELECT 1 FROM reality WHERE node=nodes.id) AS reality,id,name,region,scope,wire,host,port,enabled,heartbeat,revision,error FROM nodes ORDER BY name')
             for x in nodes:
                 usage=c.execute('SELECT COALESCE(SUM(up),0),COALESCE(SUM(down),0) FROM traffic WHERE node=?',(x['id'],)).fetchone();x['up'],x['down']=usage
             for x in nodes:
-                cfg=self.configuration(c,x)
+                cfg=self.configuration(c,x,stamp)
                 x['profile']=cfg.get('reality',{})
                 x['expected']=cfg['revision']
                 x['eligible']=len(cfg['users'])
@@ -279,7 +327,9 @@ class Store:
     def subscription(self,secret):
         import client_formats as formats
         with self.db() as c:
-            a=c.execute('SELECT * FROM eligible WHERE secret=?',(secret,)).fetchone()
+            if not c.in_transaction:c.execute('BEGIN')
+            stamp=now()
+            a=c.execute(ELIGIBLE+' AND secret=?',(stamp,secret)).fetchone()
             if not a or not a['enabled'] or a['expires']<=now():return None
             keys=c.execute('SELECT * FROM protocol_keys WHERE customer=?',(a['id'],)).fetchone()
             links=[];targets=[]
@@ -321,7 +371,7 @@ class Store:
                     continue
                 links.append(f"vless://{credential}@{n['host']}:{n['port']}?{query}#{urllib.parse.quote(n['name'])}")
             used=c.execute("SELECT COALESCE(SUM(up+down),0) FROM traffic WHERE customer=?",(a['id'],)).fetchone()[0]
-            return dict(name=a['name'],expires=a['expires'],links=links,targets=targets,quota=a['quota'],used=used,invite=a['id'])
+            return dict(name=a['name'],expires=a['expires'],links=links,targets=targets,quota=a['quota'],invite=a['id'],**self.usage(c,a['id'],used,stamp))
     def node_sync(self,ident,t,b=None):
         with self.db() as c:
             if b is not None and not c.in_transaction:c.execute('BEGIN IMMEDIATE')
@@ -349,6 +399,13 @@ class Store:
                     customer=str(uuid.UUID(item['customer'])); run=str(uuid.UUID(item['run']))
                     if not c.execute('SELECT id FROM customers WHERE id=?',(customer,)).fetchone():continue
                     up=integer(item['up'],0,10**15);down=integer(item['down'],0,10**15)
+                    # Snapshot before the first accepted sample of a new period.
+                    due=c.execute('SELECT days,anchor FROM cycles WHERE customer=? AND boundary<=?',(customer,stamp)).fetchone()
+                    if due:
+                        span=due['days']*86400
+                        start=stamp-(stamp-due['anchor'])%span
+                        c.execute('UPDATE cycles SET baseline=?,since=?,boundary=? WHERE customer=?',
+                                  (self.total(c,customer),start,start+span,customer))
                     old=c.execute('SELECT up,down FROM traffic WHERE node=? AND run=? AND customer=?',(ident,run,customer)).fetchone()
                     if old and up<=old[0] and down<=old[1] and (up,down)!=tuple(old):continue
                     du,dd=(max(0,up-old[0]),max(0,down-old[1])) if old else (up,down)
@@ -359,8 +416,9 @@ class Store:
                     c.execute('INSERT INTO traffic VALUES(?,?,?,?,?) ON CONFLICT(node,run,customer) DO UPDATE SET up=MAX(up,excluded.up),down=MAX(down,excluded.down)',(ident,run,customer,up,down))
                 return {}
             return self.configuration(c,n)
-    def configuration(self,c,n):
-        users=self.list(c,'SELECT credential AS id,id AS customer,expires FROM eligible WHERE expires>? AND (?="" OR team=?) ORDER BY credential',(now(),n["scope"],n["scope"])) if n['enabled'] else []
+    def configuration(self,c,n,stamp=None):
+        if stamp is None:stamp=now()
+        users=self.list(c,'SELECT credential AS id,id AS customer,expires FROM ('+ELIGIBLE+') WHERE expires>? AND (?="" OR team=?) ORDER BY credential',(stamp,stamp,n["scope"],n["scope"])) if n['enabled'] else []
         if users and n['wire']=='pq':
             pq=c.execute('SELECT salt FROM pq_nodes WHERE node=?',(n['id'],)).fetchone()
             for u in users:u['id']=pq_id(pq,u['id'])
@@ -625,6 +683,11 @@ class HTTP(http.server.BaseHTTPRequestHandler):
                 s.audit(c,'Выдана ссылка',path.split('/')[3])
                 url=c.execute("SELECT value FROM settings WHERE key='public_url'").fetchone()[0] or self.server.origin or ('http://127.0.0.1:'+str(self.server.server_address[1]))
                 return self.respond(200,{'url':url+'/s/'+a['secret'],'portal':url+'/portal/'+a['secret']})
+        if method=='POST' and re.fullmatch(r'/api/customers/[a-f0-9-]+/cycle',path):
+            access.guard(p,'customers.write','stats.read')
+            body=self.body()
+            with s.db() as c:result=s.cycle(c,path.split('/')[3],body)
+            return self.respond(200,result)
         if method=='POST' and path=='/api/reminders':
             access.guard(p,'customers.write')
             b=self.body()

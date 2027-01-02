@@ -336,11 +336,12 @@ def handle(h,path,method,s):
         opt=options(c,s.lab_key)
         if method=='GET' and path=='/api/cabinet':
             usage=c.execute('SELECT COALESCE(SUM(up+down),0) FROM traffic WHERE customer=?',(cid,)).fetchone()[0]
-            active=user['enabled'] and user['expires']>now() and (not user['quota'] or usage<user['quota'])
+            counters=s.usage(c,cid,usage,now())
+            active=user['enabled'] and user['expires']>now() and (not user['quota'] or counters['used']<user['quota'])
             plans=s.list(c,'SELECT id,name,price,days,description FROM plans ORDER BY price,name')
             history=s.list(c,'SELECT '+FIELDS+' FROM orders WHERE customer=? ORDER BY created DESC,rowid DESC',(cid,))
             result=dict(name=user['name'],plan=user['plan'],enabled=bool(user['enabled']),active=bool(active),
-                        used=usage,quota=user['quota'],expires=user['expires'],plans=plans,orders=history,
+                        **counters,quota=user['quota'],expires=user['expires'],plans=plans,orders=history,
                         opt_in=bool(user['opt_in']),options=opt,stamp=now(),
                         inbox=s.list(c,'SELECT kind,created FROM inbox WHERE customer=? ORDER BY created DESC LIMIT 30',(cid,)))
             if opt['checkout'] and user['opt_in']:
