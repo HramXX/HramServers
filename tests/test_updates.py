@@ -33,7 +33,7 @@ class Service:
                     if json.load(r)==dict(version=v,ready=True):return
             except OSError:time.sleep(.1)
         raise RuntimeError('health failed')
-OLD='1.2.0-rc.10'
+OLD='1.2.0-rc.11'
 NEW='1.2.0'
 class Updates(unittest.TestCase):
     def setUp(self):

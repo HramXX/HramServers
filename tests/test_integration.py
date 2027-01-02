@@ -67,6 +67,20 @@ class Integration(unittest.TestCase):
     def plan(self):return self.req('/api/plans',{'name':'Plus','days':30,'price':29900,'description':'Test'})['id']
     def customer(self,p):return self.req('/api/customers',{'name':'Alice <script>','email':'','plan':p,'expires':server.now()+4000,'enabled':True,'note':'test'})['id']
     def node(self):return self.req('/api/nodes',{'name':'North','region':'Test','host':'test.example.invalid','port':8443,'enabled':True})
+    def test_previous_agent(self):
+        self.login()
+        n=self.node()
+        path='/api/node/'+n['id']+'/config'
+        h={'Authorization':'Bearer '+n['token']}
+        previous=self.req(path,headers=h)
+        self.assertNotIn('wire',previous)
+        data=dict(name='North',region='Test',host='test.example.invalid',port=8443,enabled=True)
+        self.req('/api/nodes/'+n['id'],dict(data,wire='vision'))
+        self.req(path,headers=h,expect=403)
+        cfg=self.req(path,headers=dict(h,**{'X-Hram-Profiles':'1'}))
+        self.assertEqual(node_agent.validate_remote(cfg)['wire'],'vision')
+        self.req('/api/nodes/'+n['id'],dict(data,wire='tcp'))
+        self.assertEqual(self.req(path,headers=h),previous)
     def test_auth_csrf_logout(self):
         self.req('/api/state',expect=401);self.req('/api/login',{'login':'test','password':'bad'},expect=401)
         self.req('/api/login',{'login':'test','password':self.pw},expect=403,headers={'Origin':'https://other.invalid'})

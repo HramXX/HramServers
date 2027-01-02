@@ -85,11 +85,13 @@ function sorted(key,items,fields){
 function table(headers,rows){
  return rows.length?'<div class="table-wrap"><table><thead><tr>'+headers.map(h=>'<th>'+h+'</th>').join('')+'</tr></thead><tbody>'+rows.map(cells=>'<tr>'+cells.map((cell,i)=>'<td data-title="'+headers[i]+'">'+cell+'</td>').join('')+'</tr>').join('')+'</tbody></table></div>':empty('Нет записей по выбранным условиям')
 }
+const wires={tcp:'TCP',vision:'TCP · Vision',xhttp:'XHTTP · stream-one',grpc:'gRPC · gun'}
+const wireLabel=x=>wires[x.wire]||'TCP'
 function nodeRows(){
- return table(['Узел','Состояние','Транспорт','Синхронизация','Трафик ↑ / ↓','Действия'],sorted('nodes',S.nodes,x=>[x.name,x.host,x.region,x.reality?'REALITY':'TLS']).map(x=>[
+ return table(['Узел','Состояние','Транспорт','Синхронизация','Трафик ↑ / ↓','Действия'],sorted('nodes',S.nodes,x=>[x.name,x.host,x.region,wireLabel(x),x.reality?'REALITY':'TLS']).map(x=>[
  '<h3>'+esc(x.name)+'</h3><small>'+esc(x.region)+' · '+esc(x.host)+':'+x.port+'</small>',
  status(x.status)+(x.error?'<small class="red">'+esc(x.error)+'</small>':''),
- 'VLESS · '+(x.reality?'REALITY':'TLS')+'<small>'+esc(nodeRuntime(x))+'</small>',
+ 'VLESS · '+wireLabel(x)+' · '+(x.reality?'REALITY':'TLS')+'<small>'+esc(nodeRuntime(x))+'</small>',
  (x.heartbeat?time(x.heartbeat):'Нет сигнала')+'<small>'+esc(x.revision?.slice(0,10)||(can('nodes.secret')?'Не применена':'—'))+'</small>',
  can('stats.read')?volume(x.up)+' / '+volume(x.down):'—',
  '<div class="actions">'+button('Подключение','setup:nodes:'+x.id)+button('Управление','detail:nodes:'+x.id)+button(x.enabled?'Отключить':'Включить','toggle:nodes:'+x.id)+'</div>'
@@ -174,7 +176,7 @@ function wizard(id){
  const fallback=x.heartbeat&&x.heartbeat<=S.time-90?'Нет свежего сигнала. Проверьте службу, сеть и сертификат.':!x.heartbeat?'Агент ещё не отчитался. После установки обновите статус.':!x.synced?'Проверьте порт, домен и профиль на узле.':'Отчёт получен. Проверьте доступность через VPN-клиент.'
  const line=(label,key)=>field(label,key,d[key]||'','text',false)
  showWindow('Подключение · '+x.name,'<div class="node-guide" id="join"><section><b>01 / Размещение</b>'+
- selectField('Где запустить агент','kind',[{id:'remote',name:'Отдельный VPS'},{id:'local',name:'На сервере панели'}],d.kind)+'<p id="where"></p><p>'+esc(x.host)+':'+x.port+' · VLESS / '+(x.reality?'REALITY · '+esc(x.profile?.sni):'TCP / TLS')+'</p></section>'+
+ selectField('Где запустить агент','kind',[{id:'remote',name:'Отдельный VPS'},{id:'local',name:'На сервере панели'}],d.kind)+'<p id="where"></p><p>'+esc(x.host)+':'+x.port+' · VLESS / '+wireLabel(x)+' / '+(x.reality?'REALITY · '+esc(x.profile?.sni):'TLS')+'</p></section>'+
  '<section><b>02 / Подключение</b>'+selectField('Способ установки','method',[...(S.join_sha?[{id:'auto',name:'Одна команда · Xray автоматически'}]:[]),{id:'expert',name:'Вручную из исходников'}],d.method)+
  (S.join_sha?'':'<p>В этой сборке нет подписанного комплекта. Доступен ручной способ.</p>')+
  '<div class="form-grid">'+line('HTTPS-адрес панели','panel')+line('Свой CA панели · путь при необходимости','ca')+'</div>'+
@@ -291,7 +293,9 @@ if(entity==='customers'){title=id?'Редактирование клиента':
 if(entity==='nodes'){
  title=id?'Настройки узла':'Новый VPN-узел'
  fields=field('Название','name',x.name)+field('Локация','region',x.region)+field('DNS-имя узла','host',x.host)+field('Порт','port',x.port||443,'number')+
- selectField('Транспорт VLESS','transport',[{id:'tls',name:'TCP / TLS'},{id:'reality',name:'REALITY'}],x.reality?'reality':'tls')+field('Группа · пусто для всех','scope',x.scope||'','text',false)+
+ selectField('Защита соединения','transport',[{id:'tls',name:'TLS'},{id:'reality',name:'REALITY'}],x.reality?'reality':'tls')+
+ selectField('Профиль VLESS','wire',Object.entries(wires).map(([id,name])=>({id,name})),x.wire||'tcp')+
+ '<p id="wire-help" class="hint full"></p>'+field('Группа · пусто для всех','scope',x.scope||'','text',false)+
  '<div class="field full node-guide" id="reality-inputs"><p>Укажите SNI своего TLS-сервера с ALPN h2. На узле создайте /root/reality.json. Перенесите только публичные pub и sid.</p>'+
  (S.join_sha?'<label class="field">HTTPS панели для подготовки<input id="gen-host" value="'+esc(S.settings.public_url||location.origin)+'"></label><label class="field">Локальный CA панели · при необходимости<input id="gen-ca"></label><pre id="gen-cmd"></pre><button type="button" id="gen-copy" class="btn" disabled>Копировать команду подготовки</button>':'<p>Из каталога исходников на узле, заменив target.example.org своим SNI</p><pre>sudo /usr/bin/python3 -EBs node_setup.py generate /root/reality.json target.example.org</pre>')+
  field('SNI','sni',x.profile?.sni)+field('Публичный ключ · pub','pub',x.profile?.pub)+field('Short ID · sid','sid',x.profile?.sid)+'</div>'+
@@ -304,6 +308,12 @@ const f=document.querySelector('#window-form');for(const name of ['price','amoun
 if(f.elements.quota){f.elements.quota.min=0;f.elements.quota.step='any'};if(f.elements.days){f.elements.days.min=1;f.elements.days.max=3650}
 if(f.elements.transport){
  const sync=()=>{const box=f.querySelector('#reality-inputs');box.hidden=f.elements.transport.value!=='reality';box.querySelectorAll('input').forEach(el=>el.disabled=box.hidden)}
+ const help=()=>{
+  const wire=f.elements.wire.value
+  const desc={tcp:'Стандартный TCP. Совместим с прежними агентами.',vision:'Vision поверх TCP · xtls-rprx-vision.',grpc:'HTTP/2 · сервис hram, режим gun.',xhttp:'HTTP/2 · путь /hram, режим stream-one.'}
+  f.querySelector('#wire-help').textContent=desc[wire]+(wire==='tcp'?'':' Нужен агент RC.11 или новее. Перед сменой обновите узел, затем обновите подписки в клиенте.')
+ }
+ f.elements.wire.onchange=help;help()
  f.elements.transport.onchange=sync;sync()
  const gen=f.querySelector('#gen-copy')
  if(gen){

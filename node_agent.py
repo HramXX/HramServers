@@ -3,7 +3,9 @@ import ssl,argparse, hashlib, json, os, re, socket, subprocess, tempfile, time, 
 from pathlib import Path
 def configure_reality(cfg,remote,local):
     if not remote or not local or remote!={k:local[k] for k in ('sni','pub','sid')}:raise ValueError('Local REALITY profile mismatch')
-    cfg['inbounds'][0]['streamSettings']=dict(network='raw',security='reality',realitySettings=dict(target=local['target'],serverNames=[local['sni']],privateKey=local['private'],shortIds=[local['sid']]))
+    stream=cfg['inbounds'][0]['streamSettings']
+    stream.pop('tlsSettings',None)
+    stream.update(security='reality',realitySettings=dict(target=local['target'],serverNames=[local['sni']],privateKey=local['private'],shortIds=[local['sid']]))
 
 def validate_remote(payload):
     if not isinstance(payload,dict) or type(payload.get('port')) is not int or not 1<=payload['port']<=65535 or type(payload.get('enabled')) is not bool:raise ValueError('invalid configuration')
@@ -12,12 +14,27 @@ def validate_remote(payload):
     for u in users:
         if str(uuid.UUID(u['id']))!=u['id'] or str(uuid.UUID(u['customer']))!=u['customer'] or type(u.get('expires')) is not int:raise ValueError('invalid credential')
     raw={k:payload[k] for k in ('port','enabled','users')}
+    if 'wire' in payload:
+        if payload['wire'] not in ('vision','grpc','xhttp'):raise ValueError('Invalid VLESS profile')
+        raw['wire']=payload['wire']
     if 'reality' in payload:raw['reality']=payload['reality']
     if payload.get('revision')!=hashlib.sha256(json.dumps(raw,sort_keys=True).encode()).hexdigest():raise ValueError('revision mismatch')
     return payload
 def render_config(p,cert,key,stamp,listen='0.0.0.0'):
     live=[{'id':u['id'],'email':u['customer'],'level':0} for u in p['users'] if u['expires']>stamp] if p['enabled'] else []
-    return {'log':{'loglevel':'warning'},'inbounds':[{'tag':'hram-vless','listen':listen,'port':p['port'],'protocol':'vless','settings':{'users':live,'decryption':'none'},'streamSettings':{'network':'raw','security':'tls','tlsSettings':{'minVersion':'1.2','certificates':[{'certificateFile':str(cert),'keyFile':str(key)}]}}}],'outbounds':[{'tag':'direct','protocol':'freedom'}]}
+    wire=p.get('wire','tcp')
+    if wire not in ('tcp','vision','grpc','xhttp'):raise ValueError('Invalid VLESS profile')
+    if wire=='vision':
+        for user in live:user['flow']='xtls-rprx-vision'
+    cfg={'log':{'loglevel':'warning'},'inbounds':[{'tag':'hram-vless','listen':listen,'port':p['port'],'protocol':'vless','settings':{'users':live,'decryption':'none'},'streamSettings':{'network':'raw','security':'tls','tlsSettings':{'minVersion':'1.2','certificates':[{'certificateFile':str(cert),'keyFile':str(key)}]}}}],'outbounds':[{'tag':'direct','protocol':'freedom'}]}
+    stream=cfg['inbounds'][0]['streamSettings']
+    if wire in ('grpc','xhttp'):
+        stream['network']=wire
+        stream['tlsSettings']['alpn']=['h2']
+        if wire=='grpc':stream['grpcSettings']={'serviceName':'hram','multiMode':False}
+        else:stream['xhttpSettings']={'path':'/hram','mode':'stream-one'}
+    return cfg
+
 class RejectRedirect(urllib.request.HTTPRedirectHandler):
     def redirect_request(self,*args):raise ValueError('Panel redirects are forbidden')
 
@@ -31,7 +48,7 @@ class Client:
         self.runtime='unknown';self.version=''
         self.url=url.rstrip('/')+'/api/node/'+str(uuid.UUID(ident));self.token=token
     def request(self,path,data=None):
-        headers={'Authorization':'Bearer '+self.token}
+        headers={'Authorization':'Bearer '+self.token,'X-Hram-Profiles':'1'}
         raw=None
         if data is not None:headers['Content-Type']='application/json';raw=json.dumps(data).encode()
         with self.opener.open(urllib.request.Request(self.url+'/'+path,data=raw,headers=headers),timeout=10) as r:

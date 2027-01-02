@@ -61,7 +61,7 @@ class Store:
             c.execute("BEGIN IMMEDIATE")
             billing.bind(c,lab_key,fresh)
             access.migrate(c)
-            for table,column,kind in [('customers','team',"TEXT DEFAULT ''"),('customers','quota','INTEGER DEFAULT 0'),('nodes','scope',"TEXT DEFAULT ''")]:
+            for table,column,kind in [('customers','team',"TEXT DEFAULT ''"),('customers','quota','INTEGER DEFAULT 0'),('nodes','scope',"TEXT DEFAULT ''"),('nodes','wire',"TEXT DEFAULT 'tcp'")]:
                 if column not in [row[1] for row in c.execute(f"PRAGMA table_info({table})")]:
                     c.execute(f"ALTER TABLE {table} ADD COLUMN {column} {kind} NOT NULL")
             c.execute("CREATE INDEX IF NOT EXISTS by_customer ON traffic(customer)")
@@ -105,7 +105,7 @@ class Store:
                 x['status']='paused' if not x['enabled'] else 'expired' if x['expires']<=now() else 'active'
                 usage=c.execute('SELECT COALESCE(SUM(up),0),COALESCE(SUM(down),0) FROM traffic WHERE customer=?',(x['id'],)).fetchone();x['up'],x['down']=usage
                 if x['status']=='active' and x['quota'] and sum(usage)>=x['quota']:x['status']='limited'
-            nodes=self.list(c,'SELECT EXISTS(SELECT 1 FROM reality WHERE node=nodes.id) AS reality,id,name,region,scope,host,port,enabled,heartbeat,revision,error FROM nodes ORDER BY name')
+            nodes=self.list(c,'SELECT EXISTS(SELECT 1 FROM reality WHERE node=nodes.id) AS reality,id,name,region,scope,wire,host,port,enabled,heartbeat,revision,error FROM nodes ORDER BY name')
             for x in nodes:
                 usage=c.execute('SELECT COALESCE(SUM(up),0),COALESCE(SUM(down),0) FROM traffic WHERE node=?',(x['id'],)).fetchone();x['up'],x['down']=usage
             for x in nodes:
@@ -119,6 +119,9 @@ class Store:
                 x['status']='paused' if not x['enabled'] else 'online' if x['heartbeat']>now()-90 and not x['error'] else 'error' if x['heartbeat']>now()-90 else 'offline'
             return dict(invoices=self.list(c,"SELECT * FROM invoices ORDER BY created DESC"),customers=customers,nodes=nodes,plans=self.list(c,'SELECT * FROM plans ORDER BY price'),ledger=self.list(c,'SELECT * FROM ledger ORDER BY created DESC'),audit=self.list(c,'SELECT * FROM audit ORDER BY id DESC LIMIT 200'),settings={x['key']:x['value'] for x in c.execute('SELECT * FROM settings')},time=now())
     def profile(self,c,key,b):
+        if 'wire' in b:
+            if b['wire'] not in ('tcp','vision','grpc','xhttp'):raise ValueError('Недопустимый профиль VLESS')
+            c.execute('UPDATE nodes SET wire=? WHERE id=?',(b['wire'],key))
         if 'scope' in b:c.execute('UPDATE nodes SET scope=? WHERE id=?',(clean(b['scope'],64,False),key))
         if 'transport' not in b:return
         mode=b['transport']
@@ -236,9 +239,13 @@ class Store:
             if not a or not a['enabled'] or a['expires']<=now():return None
             links=[]
             for n in c.execute('SELECT * FROM nodes WHERE enabled=1 AND (scope="" OR scope=?) ORDER BY name',(a['team'],)):
-                query=urllib.parse.urlencode(dict(encryption='none',security='tls',sni=n['host'],type='tcp'))
-                profile=c.execute("SELECT * FROM reality WHERE node=?",(n['id'],)).fetchone()
-                if profile:query=urllib.parse.urlencode(dict(encryption='none',security='reality',sni=profile['sni'],pbk=profile['pub'],sid=profile['sid'],fp='chrome',type='tcp'))
+                opts=dict(encryption='none',security='tls',sni=n['host'],type='tcp')
+                profile=c.execute('SELECT sni,pub,sid FROM reality WHERE node=?',(n['id'],)).fetchone()
+                if profile:opts.update(security='reality',sni=profile['sni'],pbk=profile['pub'],sid=profile['sid'],fp='chrome')
+                if n['wire']=='vision':opts.update(flow='xtls-rprx-vision',fp='chrome')
+                elif n['wire']=='grpc':opts.update(type='grpc',serviceName='hram',mode='gun',alpn='h2')
+                elif n['wire']=='xhttp':opts.update(type='xhttp',path='/hram',mode='stream-one',alpn='h2')
+                query=urllib.parse.urlencode(opts)
                 links.append(f"vless://{a['credential']}@{n['host']}:{n['port']}?{query}#{urllib.parse.quote(n['name'])}")
             used=c.execute("SELECT COALESCE(SUM(up+down),0) FROM traffic WHERE customer=?",(a['id'],)).fetchone()[0]
             return dict(name=a['name'],expires=a['expires'],links=links,quota=a['quota'],used=used,invite=a['id'])
@@ -268,6 +275,7 @@ class Store:
         config=dict(port=n['port'],enabled=bool(n['enabled']),users=users)
         profile=c.execute("SELECT sni,pub,sid FROM reality WHERE node=?",(n['id'],)).fetchone()
         if profile:config['reality']=dict(profile)
+        if n['wire']!='tcp':config['wire']=n['wire']
         config['revision']=digest(json.dumps(config,sort_keys=True));config['host']=n['host'];return config
 
 def update_status():
@@ -341,6 +349,8 @@ class HTTP(http.server.BaseHTTPRequestHandler):
         if n and ((method=='GET' and n[2]=='config') or (method=='POST' and n[2]=='report')):
             t=self.headers.get('Authorization','').removeprefix('Bearer ')
             v=s.node_sync(n[1],t,self.body() if method=='POST' else None)
+            if v and n[2]=='config' and 'wire' in v and self.headers.get('X-Hram-Profiles')!='1':
+                return self.respond(403,{'error':'Обновите агент узла до RC.11 или новее'})
             return self.respond(200,v) if v is not None else self.respond(401,{'error':'Узел не авторизован'})
         header=self.headers.get('Authorization')
         if header is not None and not re.fullmatch('Bearer hsk_[a-zA-Z0-9_-]{43}',header):raise access.Unauthorized()

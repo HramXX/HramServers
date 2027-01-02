@@ -1,4 +1,19 @@
-# Подключение узла · RC.10
+# Подключение узла · RC.11
+
+## Профиль VLESS
+
+В мастере выберите защиту TLS либо REALITY и один профиль. Для следующей таблицы действуют обе защиты.
+
+| Профиль | Параметры клиента |
+| --- | --- |
+| TCP | type=tcp, без flow. Значение по умолчанию |
+| Vision | type=tcp, flow=xtls-rprx-vision, fp=chrome |
+| XHTTP | path=/hram, mode=stream-one, ALPN h2 |
+| gRPC | serviceName=hram, mode=gun, ALPN h2 |
+
+Для существующего узла сначала обновите панель и повторите подключение агента командой мастера RC.11 на узле. Оставьте TCP до успешной синхронизации. Прокси панели должен пропускать заголовок X-Hram-Profiles со значением 1 от агента. Без него новые конфигурации получат HTTP 403. При ошибке верните TCP и проверьте статус службы и время последней синхронизации. Смена профиля может прервать соединения. После применения обновите подписку в клиенте. Для XHTTP и gRPC нужен HTTP/2. Проверен прямой путь к Xray без CDN. Для REALITY используйте совместимую цель с поддержкой h2. Приватные материалы хранятся на узле.
+
+Справка XTLS — [VLESS](https://github.com/XTLS/Xray-docs-next/blob/main/docs/en/config/inbounds/vless.md), [XHTTP](https://github.com/XTLS/Xray-core/discussions/4113), [gRPC](https://github.com/XTLS/Xray-docs-next/blob/main/docs/en/config/transports/grpc.md), [реализация 26.12.31](https://github.com/XTLS/Xray-core/blob/v26.12.31/infra/conf/transport_internet.go).
 
 ## Быстрый путь
 

@@ -17,7 +17,7 @@ function layout(data){
  panel.append(image,el('p','muted','Трафик · '+mib(data.used)+(data.quota?' из '+mib(data.quota):' без лимита')),el('h2','','Код приглашения'),el('div','token',data.invite))
  const nodes=el('section','block stack');nodes.append(el('h2','','Точки подключения'));
  if(!data.links.length)nodes.append(el('p','muted','Серверов пока нет.'));
- for (const link of data.links){const u=new URL(link);const card=el('article','portal-node');card.append(el('strong','',decodeURIComponent(u.hash.slice(1))),el('p','muted',u.hostname+':'+u.port+'  ·  VLESS/'+u.searchParams.get('security').toUpperCase()),el('div','token',link),button('Копировать конфигурацию',link));nodes.append(card)}
+ for (const link of data.links){const u=new URL(link);const mode=u.searchParams.get('flow')==='xtls-rprx-vision'?'Vision':({grpc:'gRPC',xhttp:'XHTTP'})[u.searchParams.get('type')]||'TCP';const card=el('article','portal-node');card.append(el('strong','',decodeURIComponent(u.hash.slice(1))),el('p','muted',u.hostname+':'+u.port+' · VLESS / '+mode+' / '+u.searchParams.get('security').toUpperCase()),el('div','token',link),button('Копировать конфигурацию',link));nodes.append(card)}
  container.replaceChildren(container.querySelector('header'),panel,nodes);
 }
 fetch('/api/subscription/'+encodeURIComponent(secret),{cache:'no-store'}).then(async r=>layout(r.ok?await r.json():null)).catch(()=>layout(null));
