@@ -4,10 +4,12 @@ from urllib.parse import urlsplit,parse_qsl,unquote,urlencode,quote
 
 FORMATS=('xray','sing-box','mihomo')
 def supports(fmt,wire):
-    if wire in ('hy2','tuic'):return fmt in ('sing-box','mihomo')
+    if wire in ('hy2','tuic','anytls'):return fmt in ('sing-box','mihomo')
     return fmt in FORMATS and wire in ('tcp','vision','grpc','xhttp','trojan','vmess') and not (fmt=='sing-box' and wire=='xhttp')
 
 def share(node,credential,opts):
+    if node['wire']=='anytls' and opts['security']=='tls':
+        return f"anytls://{credential}@{node['host']}:{node['port']}/?sni={node['host']}#{quote(node['name'],safe='')}"
     if node['wire']=='tuic' and opts['security']=='tls':
         ident,password=credential
         query=urlencode(dict(sni=node['host'],alpn='h3',congestion_control='cubic',udp_relay_mode='native'))
@@ -64,6 +66,14 @@ def protocol_item(fmt,link,index):
     return item
 
 def outbound(fmt,link,index):
+    if link.startswith('anytls://'):
+        u=urlsplit(link)
+        label=f'HS {index} · {unquote(u.fragment)}'
+        if fmt=='mihomo':
+            return dict(type='anytls',name=label,server=u.hostname,port=u.port,password=u.username,sni=u.hostname,udp=True)
+        if fmt=='sing-box':
+            return dict(type='anytls',tag=label,server=u.hostname,server_port=u.port,password=u.username,tls=dict(enabled=True,server_name=u.hostname,min_version='1.3'))
+        raise ValueError('Unsupported format')
     if link.startswith('tuic://'):
         u=urlsplit(link)
         label=f'HS {index} · {unquote(u.fragment)}'

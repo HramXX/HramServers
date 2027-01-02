@@ -26,7 +26,7 @@ function layout(data){
      card.hidden=!!key&&(!info.formats.includes(key)||!!node&&node!==info.id);
    });
    const messages={'':'Вставьте ссылку в клиент с поддержкой выбранных протоколов или отсканируйте QR.',
-     'xray':'Hysteria2 и TUIC исключены. Xray использует первый сервер по умолчанию. Для другого выберите его в списке.',
+     'xray':'Hysteria2, TUIC и AnyTLS исключены. Xray использует первый сервер по умолчанию. Для другого выберите его в списке.',
      'sing-box':'Включён выбор сервера через selector. XHTTP недоступен в sing-box 1.14.13.',
      'mihomo':'Выбор сервера в группе HramServers. Для ядра mihomo 1.19.36.'};
    summary.textContent=messages[key]+(key?' Локальный SOCKS · 127.0.0.1:10808.':'');
@@ -57,7 +57,7 @@ function layout(data){
  const nodes=el('section','block stack');nodes.append(el('h2','','Точки подключения'));
  if(!data.links.length)nodes.append(el('p','muted','Серверов пока нет.'));
  data.links.forEach((link,i)=>{
-   const n=data.targets[i],proto={trojan:'Trojan',vmess:'VMess',hy2:'Hysteria2',tuic:'TUIC v5'}[n.wire]||'VLESS';
+   const n=data.targets[i],proto={trojan:'Trojan',vmess:'VMess',hy2:'Hysteria2',tuic:'TUIC v5',anytls:'AnyTLS'}[n.wire]||'VLESS';
    const mode={vision:'Vision',grpc:'gRPC',xhttp:'XHTTP',hy2:'UDP',tuic:'UDP'}[n.wire]||'TCP';
    const card=el('article','portal-node');
    card.append(el('strong','',n.name),el('p','muted',n.host+':'+n.port+' · '+proto+' / '+mode+' / '+n.security.toUpperCase()),el('div','token',link),button('Копировать '+proto,link));

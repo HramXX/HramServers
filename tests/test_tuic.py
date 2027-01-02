@@ -9,51 +9,65 @@ class Tuic(unittest.TestCase):
     setUp=base.Integration.setUp
     tearDown=base.Integration.tearDown
     req=base.Integration.req
-    def test_access(self):
+    def test_anytls(self):self.access('anytls')
+    def test_access(self):self.access('tuic')
+    def access(self,wire):
         s=self.store
         u=s.change('customers',None,dict(name='QA',expires=server.now()+600,enabled=True))
-        args=dict(name='South',host='test.example',port=443,enabled=True,region='Lab',wire='tuic')
+        args=dict(name='South',host='test.example',port=443,enabled=True,region='Lab',wire=wire)
         n=s.change('nodes',None,args)
         path='/api/node/'+n['id']+'/config'
         h={'Authorization':'Bearer '+n['token'],'X-Hram-Profiles':'1','X-Hram-Protocols':'1'}
         self.req(path,headers=h,expect=403)
         h['X-Hram-TUIC']='5'
+        if wire=='anytls':
+            self.req(path,headers=h,expect=403)
+            h['X-Hram-AnyTLS']='1'
         cfg=node_agent.validate_remote(self.req(path,headers=h))
         with self.assertRaises(ValueError):node_agent.render_config(cfg,'cert','key',0)
         with self.assertRaises(ValueError):s.change('nodes',n['id'],dict(args,transport='reality',sni='target.example',pub=secrets.token_urlsafe(32),sid=secrets.token_hex(8)))
         with s.db() as c:secret,cred=c.execute('select secret,credential from customers').fetchone()
         data=s.subscription(secret)
         link=urllib.parse.urlsplit(data['links'][0])
-        self.assertEqual(link.scheme,'tuic')
-        self.assertNotEqual(link.password,cred)
-        self.assertEqual(link.password,cfg['users'][0]['password'])
+        self.assertEqual(link.scheme,wire)
+        password=link.password if wire=='tuic' else link.username
+        self.assertNotEqual(password,cred)
+        if wire=='tuic':self.assertEqual(password,cfg['users'][0]['password'])
+        else:
+            self.assertIsNone(link.password)
+            self.assertEqual(urllib.parse.parse_qs(link.query),{'sni':['test.example']})
+            with s.db() as c:
+                for table in ['tuic_keys','hy_keys','protocol_keys']:
+                    self.assertNotIn(password,tuple(c.execute('select * from '+table).fetchone()))
         self.assertEqual(link.username,cfg['users'][0]['id'])
         self.assertNotEqual(link.username,cred)
         with s.db() as db:
             old=db.execute('select credential from hy_keys').fetchone()[0]
             self.assertNotIn(old,link.geturl())
         self.assertNotIn(u['id'],link.geturl())
-        self.assertNotIn(link.password,json.dumps(s.report()))
+        self.assertNotIn(password,json.dumps(s.report()))
         self.req('/s/'+secret+'/xray',expect=404,raw=True)
         for fmt in ('sing-box','mihomo'):
             raw=json.dumps(self.req('/s/'+secret+'/'+fmt))
-            self.assertIn(link.password,raw)
+            self.assertIn(password,raw)
             self.assertNotIn('insecure',raw)
         s.action('customers',u['id'],'rotate',{})
         fresh=self.req(path,headers=h)['users'][0]
         self.assertNotEqual(fresh['id'],link.username)
-        self.assertNotEqual(fresh['password'],link.password)
+        if wire=='tuic':self.assertNotEqual(fresh['password'],link.password)
         self.req('/s/'+secret,expect=404,raw=True)
 
     def test_pins(self):
         with self.assertRaises(ValueError):node_join.extract(node_setup.SING,b'invalid')
         with self.assertRaises(ValueError):node_join.extract(dict(node_setup.SING,size=4),b'fake')
 
-    def test_enrollment_selection(self):
+    def test_enrollment_selection(self):self.enroll('tuic')
+    def test_anytls_enrollment(self):self.enroll('anytls')
+    def enroll(self,wire):
         import types,contextlib,tempfile
         args=types.SimpleNamespace(id=server.uid(),panel='https://test.example',ca=None,tls_ca=None,
                                    cert=None,key=None,reality=None)
-        cfg=dict(host='host.example',port=443,wire='tuic')
+        cfg=dict(host='host.example',port=443,wire=wire)
         token=server.token()
         factory=tempfile.TemporaryDirectory
         with contextlib.ExitStack() as stack:

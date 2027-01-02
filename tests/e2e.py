@@ -24,6 +24,7 @@ with tempfile.TemporaryDirectory() as d:
         s.change('nodes',None,dict(name='Beta',host='beta.example.invalid',port=443,region='QA',enabled=True,wire='trojan',transport='reality',sni='qa.example.invalid',pub=secrets.token_urlsafe(32),sid=secrets.token_hex(8)))
         s.change('nodes',None,dict(name='UDP 01',host='udp.example.invalid',port=443,region='QA',enabled=True,wire='hy2'))
         s.change('nodes',None,dict(name='TUIC 01',host='tuic.example.invalid',port=443,region='QA',enabled=True,wire='tuic'))
+        s.change('nodes',None,dict(name='AnyTLS 01',host='existing-anytls.example.invalid',port=8443,region='QA',enabled=True,wire='anytls'))
     populate()
     import release,zipfile
     signing=Path(d)/'ephemeral'

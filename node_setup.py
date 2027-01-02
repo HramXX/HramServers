@@ -13,7 +13,7 @@ SING=dict(core='sing-box',version='1.14.13',size=30331619,length=73498853,
           archive='330664c1c5e10594ca2800a92365459afff3edaf1fae23d8231704f9c136bdb6',
           binary='c6b9612fd7c51d0933604ed0d02c063bba9fa98e6cac665a82f64d5424b26751')
 def core_for(cfg):
-    if cfg.get('wire')=='tuic':return 'sing-box'
+    if cfg.get('wire') in ('tuic','anytls'):return 'sing-box'
     return 'hysteria' if cfg.get('wire')=='hy2' else 'xray'
 def need(condition,message):
     if not condition:raise ValueError(message)
@@ -160,7 +160,7 @@ def stage(dest,args,token,cfg,binary,material):
     store(secret/'material',material)
     store(dest/core_for(cfg),binary,0o755)
     if core_for(cfg)=='sing-box':
-        need(bool(args.meter),'Provide --meter for TUIC')
+        need(bool(args.meter),'Provide --meter for sing-box')
         body=Path(args.meter).read_bytes()
         need(len(body)==HY2['size'] and digest(body)==HY2['binary'],'Hysteria meter mismatch')
         store(dest/'hysteria',body,0o755)
@@ -204,12 +204,12 @@ def install(a,auth=None):
     else:token,cfg=auth
     if core_for(cfg) in ('hysteria','sing-box'):
         pin=SING if core_for(cfg)=='sing-box' else HY2
-        need(a.sha256==pin['binary'] and a.version==pin['version'] and len(binary)==pin.get('length',pin['size']),'Unexpected UDP core pin')
-        if first:
+        need(a.sha256==pin['binary'] and a.version==pin['version'] and len(binary)==pin.get('length',pin['size']),'Unexpected core pin')
+        if first and cfg.get('wire')!='anytls':
             with socket.socket(socket.AF_INET,socket.SOCK_DGRAM) as sock:
                 try:sock.bind(('0.0.0.0',cfg['port']))
                 except OSError:raise SystemExit('UDP-порт занят. Проверьте ss -lunp.') from None
-    elif first:
+    if first and cfg.get('wire') not in ('hy2','tuic'):
         with socket.socket() as sock:
             sock.setsockopt(socket.SOL_SOCKET,socket.SO_REUSEADDR,1)
             try:sock.bind(('0.0.0.0',cfg['port']));sock.listen()
@@ -281,7 +281,7 @@ def main():
 if __name__=='__main__':
     try:main()
     except Exception as e:
-        if type(e)==ValueError and not isinstance(e,json.JSONDecodeError) and str(e) in ('Core SHA256 mismatch','Unexpected Xray version','Unexpected Hysteria pin','Unexpected Hysteria version','Unexpected UDP core pin','Hysteria meter mismatch','Provide --meter for TUIC','Malformed token','Private file permissions must be 0600 or stricter','Public key mismatch','HTTPS panel URL required','Endpoint mismatch','Profile mismatch','REALITY mismatch','Absolute path required','Run recover first','Unexpected service account','Service file changed'):
+        if type(e)==ValueError and not isinstance(e,json.JSONDecodeError) and str(e) in ('Core SHA256 mismatch','Unexpected Xray version','Unexpected Hysteria pin','Unexpected Hysteria version','Unexpected core pin','Hysteria meter mismatch','Provide --meter for sing-box','Malformed token','Private file permissions must be 0600 or stricter','Public key mismatch','HTTPS panel URL required','Endpoint mismatch','Profile mismatch','REALITY mismatch','Absolute path required','Run recover first','Unexpected service account','Service file changed'):
             raise SystemExit(str(e))
         if isinstance(e,urllib.error.HTTPError):raise SystemExit('Panel HTTP '+str(e.code))
         raise SystemExit('Node operation failed: '+type(e).__name__)

@@ -71,7 +71,7 @@ def main():
                          udpForwarding=[dict(listen=f'{IP}:{port}',remote=f'{IP}:{target}')])
             f=d/'client.json';f.write_text(json.dumps(profile))
             with (d/'client-log').open('wb') as log:
-                proc=subprocess.Popen([binary,'client','--disable-update-check','-c',str(f)],stdout=log,stderr=log,cwd=d)
+                proc=export_loopback.start([binary,'client','--disable-update-check','-c',str(f)],stdout=log,stderr=log,cwd=d)
                 try:
                     for _ in range(160):
                         line=(d/'client-log').read_text(errors='ignore')

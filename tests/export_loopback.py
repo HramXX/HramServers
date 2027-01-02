@@ -2,9 +2,17 @@
 import json, subprocess, time, urllib.request
 from pathlib import Path
 
+def start(*args,**kwargs):
+    # Retry CreateProcess sharing violations only. Never retry a running client or a traffic failure.
+    for attempt in range(11):
+        try:return subprocess.Popen(*args,**kwargs)
+        except PermissionError as e:
+            if getattr(e,'winerror',None)!=32 or attempt==10:raise
+            time.sleep(.4)
+
 def exercise(url,wire,reality,d,cert,binaries,socksport,origin,fetch):
     for fmt,binary in zip(('xray','sing-box','mihomo'),binaries,strict=True):
-        if wire in ('hy2','tuic') and fmt=='xray':continue
+        if wire in ('hy2','tuic','anytls') and fmt=='xray':continue
         if wire=='xhttp' and fmt=='sing-box':continue
         with urllib.request.urlopen(url+'/'+fmt,timeout=6) as response:
             cfg=json.load(response)
@@ -42,7 +50,7 @@ def exercise(url,wire,reality,d,cert,binaries,socksport,origin,fetch):
             if not reality:cfg['tls']={'custom-certifactes':[cert.read_text()]}
         validate()
         with (d/'diagnostics').open('wb') as log:
-            proc=subprocess.Popen([binary,*run],cwd=d,stdout=log,stderr=log)
+            proc=start([binary,*run],cwd=d,stdout=log,stderr=log)
             try:
                 time.sleep(1)
                 assert proc.poll() is None,fmt

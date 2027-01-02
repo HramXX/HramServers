@@ -21,6 +21,8 @@ def datagram(port,target,length,allow=True):
         else:assert allow and answer[10:]==msg+b'REPLY'
 
 def main():
+    wire='anytls' if '--anytls' in sys.argv else 'tuic'
+    if wire=='anytls':sys.argv.remove('--anytls')
     binary,openssl,sing,meta=[str(Path(p).resolve(strict=True)) for p in sys.argv[1:]]
     pins=['a7d5d91c9ebdb3e20415cb3baadb76d5c3a64ec44674c48bc843ac4d4fa7edf8',
           'a6cef9c2aea0d2bfa6497e21b84ef2405cef0304183e668a5f598309e8b55978',
@@ -32,7 +34,7 @@ def main():
         d=Path(tmp);cert=d/'cert.pem';key=d/'key.pem'
         subprocess.run([openssl,'req','-x509','-newkey','rsa:2048','-sha256','-nodes','-days','1','-subj','/CN=localhost','-addext','subjectAltName=DNS:localhost,DNS:localhost.localdomain','-keyout',str(key),'-out',str(cert)],check=True,capture_output=True)
         s=server.Store(d/'test.db')
-        n=s.change('nodes',None,dict(name='UDP',host='localhost.localdomain',region='QA',enabled=True,port=hy.udpport(),wire='tuic'))
+        n=s.change('nodes',None,dict(name='UDP',host='localhost.localdomain',region='QA',enabled=True,port=x.port() if wire=='anytls' else hy.udpport(),wire=wire))
         ids=[s.change('customers',None,dict(name=name,expires=server.now()+3600,enabled=True))['id'] for name in ('A','B')]
         srv=server.serve(s,0);ctx=ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER);ctx.load_cert_chain(cert,key)
         srv.socket=ctx.wrap_socket(srv.socket,server_side=True);srv.origin='https://localhost:'+str(srv.server_port)
@@ -79,12 +81,20 @@ def main():
         runner.apply(cfg)
         def probe(u,length,allow=True):
             port=x.port()
-            assert u.scheme=='tuic' and u.port==cfg['port'] and u.hostname=='localhost.localdomain'
+            assert u.scheme==wire and u.port==cfg['port'] and u.hostname=='localhost.localdomain'
             q=dict(urllib.parse.parse_qsl(u.query))
-            profile=dict(inbounds=[dict(type='socks',listen=IP,listen_port=port)],outbounds=[dict(type='tuic',server=IP,server_port=u.port,uuid=u.username,password=u.password,udp_relay_mode=q['udp_relay_mode'],congestion_control=q['congestion_control'],tls=dict(enabled=True,server_name=q['sni'],alpn=[q['alpn']],certificate_path=str(cert)))])
+            tls=dict(enabled=True,server_name=q['sni'],certificate_path=str(cert))
+            out=dict(type=wire,server=IP,server_port=u.port,tls=tls)
+            if wire=='anytls':
+                assert u.password is None and q=={'sni':u.hostname}
+                out.update(password=u.username)
+            else:
+                tls.update(alpn=[q['alpn']])
+                out.update(uuid=u.username,password=u.password,udp_relay_mode=q['udp_relay_mode'],congestion_control=q['congestion_control'])
+            profile=dict(inbounds=[dict(type='socks',listen=IP,listen_port=port)],outbounds=[out])
             path=d/'client.json';path.write_text(json.dumps(profile))
             with (d/'client.log').open('wb') as log:
-                proc=subprocess.Popen([sing,'run','-c',str(path)],stdout=log,stderr=log,cwd=d)
+                proc=export_loopback.start([sing,'run','-c',str(path)],stdout=log,stderr=log,cwd=d)
                 try:
                     time.sleep(1)
                     datagram(port,target,length,allow)
@@ -117,15 +127,22 @@ def main():
         runner.flush(client,cfg['revision'],'')
         assert usage()=={'A':(188,208),'B':(170,180)},usage()
         print('PASS quota, reset, suspension, rotation, restart and cumulative totals')
-        export_loopback.exercise(url(0),'tuic',False,d,cert,[binary,sing,meta],x.port(),origin.server_port,x.fetch_socks)
+        received=[]
+        def check_export(port,http):
+            received.append(len(x.fetch_socks(port,http)))
+            if wire=='anytls':datagram(port,target,61)
+        export_loopback.exercise(url(0),wire,False,d,cert,[binary,sing,meta],x.port(),origin.server_port,check_export)
         time.sleep(.5)
         runner.flush(client,cfg['revision'],'')
         print('PASS exports',usage())
-        assert usage()['A'][0]>188 and usage()['A'][1]>208 and usage()['B']==(170,180)
+        request_size=len(b'GET / HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n')
+        extra=61 if wire=='anytls' else 0
+        assert len(received)==2
+        assert usage()=={'A':(188+2*(request_size+extra),208+sum(received)+(132 if extra else 0)),'B':(170,180)},usage()
         with patch.object(runner,'secret','incorrect'):
             runner.front.wait(timeout=6)
             assert runner.failed
-        print('PASS stats authentication failure closed TUIC')
+        print('PASS stats authentication failure closed',wire)
         runner.stop();cfg=refresh()
         probe(link(1),45)
         runner.proc.kill();runner.proc.wait(timeout=5)

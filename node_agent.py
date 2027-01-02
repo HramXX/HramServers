@@ -15,8 +15,8 @@ def validate_remote(payload):
         if str(uuid.UUID(u['id']))!=u['id'] or str(uuid.UUID(u['customer']))!=u['customer'] or type(u.get('expires')) is not int:raise ValueError('invalid credential')
     raw={k:payload[k] for k in ('port','enabled','users')}
     if 'wire' in payload:
-        if payload['wire'] not in ('vision','grpc','xhttp','trojan','vmess','hy2','tuic'):raise ValueError('Invalid profile')
-        if payload['wire']=='trojan' and not payload.get('reality') or payload['wire'] in ('vmess','hy2','tuic') and 'reality' in payload:raise ValueError('Invalid transport')
+        if payload['wire'] not in ('vision','grpc','xhttp','trojan','vmess','hy2','tuic','anytls'):raise ValueError('Invalid profile')
+        if payload['wire']=='trojan' and not payload.get('reality') or payload['wire'] in ('vmess','hy2','tuic','anytls') and 'reality' in payload:raise ValueError('Invalid transport')
         if payload['wire']=='tuic' and any(not re.fullmatch('[A-Za-z0-9_-]{43}',u.get('password','')) for u in users):raise ValueError('Invalid TUIC account')
         raw['wire']=payload['wire']
     if 'reality' in payload:raw['reality']=payload['reality']
@@ -55,7 +55,7 @@ class Client:
         self.runtime='unknown';self.version=''
         self.url=url.rstrip('/')+'/api/node/'+str(uuid.UUID(ident));self.token=token
     def request(self,path,data=None):
-        headers={'Authorization':'Bearer '+self.token,'X-Hram-Profiles':'1','X-Hram-Protocols':'1','X-Hram-Hysteria':'2','X-Hram-TUIC':'5'}
+        headers={'Authorization':'Bearer '+self.token,'X-Hram-Profiles':'1','X-Hram-Protocols':'1','X-Hram-Hysteria':'2','X-Hram-TUIC':'5','X-Hram-AnyTLS':'1'}
         raw=None
         if data is not None:headers['Content-Type']='application/json';raw=json.dumps(data).encode()
         with self.opener.open(urllib.request.Request(self.url+'/'+path,data=raw,headers=headers),timeout=10) as r:
@@ -173,7 +173,7 @@ def main():
             try:
                 current=client.config()
                 try:
-                    if {'hy2':'hysteria','tuic':'sing-box'}.get(current.get('wire'),'xray')!=a.core:raise ValueError('Core mismatch')
+                    if {'hy2':'hysteria','tuic':'sing-box','anytls':'sing-box'}.get(current.get('wire'),'xray')!=a.core:raise ValueError('Core mismatch')
                     validate_local(current,a.host,a.port,runner.reality)
                 except (ValueError,KeyError):
                     cached=None;runner.stop()
