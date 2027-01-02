@@ -13,8 +13,9 @@
 | Hysteria2 | RC.14 · отдельное ядро 2.14.2, UDP/TLS, два клиента, счётчики, экспорт | Windows и Ubuntu, реальный native join, UDP и квоты; отдельно второй VPS и аварийный учёт |
 | TUIC v5 | RC.15 · sing-box 1.14.13 и локальная Hysteria для персонального учёта, TLS/UDP и два экспорта | Windows и Ubuntu, native join, UDP, квоты и fail-closed. Второй VPS и оценка нагрузки открыты |
 | AnyTLS | RC.16 · TCP/TLS 1.3, UDP-over-TCP, локальный персональный учёт | Windows и Ubuntu, native join, TCP/UDP, квоты и fail-closed. Второй VPS и оценка нагрузки открыты |
-| Другие протоколы | Дополнительные профили пока отсутствуют | Не проверены VLESS PQ, TrustTunnel, ShadowQUIC, Mieru, Shadowsocks-2022, Sudoku и Snell. Каждый требует отдельной проверки квот и отзыва |
-| Приложения | RC.12 · VLESS, QR, Xray JSON, sing-box JSON без XHTTP, mihomo YAML | RC.16: Windows и Ubuntu loopback 28/28 прежних сочетаний + по два Hysteria2, TUIC и AnyTLS экспорта. Отдельно нужны два хоста и прямой импорт в Happ, v2RayTun, Hiddify, Karing и графические Clash-клиенты |
+| Shadowsocks-2022 | RC.19 · Xray multi-user AEAD AES-128, один порт TCP/UDP, прямой персональный учёт | Windows и Ubuntu, три экспорта, native join RC.18 с неизменным кодом, квоты, отказ и ротация. Второй VPS и нагрузка открыты |
+| Другие протоколы | Дополнительные профили пока отсутствуют | Не проверены VLESS PQ, TrustTunnel, ShadowQUIC, Mieru, Sudoku и Snell. Каждый требует отдельной проверки квот и отзыва |
+| Приложения | RC.12 · VLESS, QR, Xray JSON, sing-box JSON без XHTTP, mihomo YAML | RC.19: RC.18 неизменный рабочий код 28/28 прежних сочетаний + по два Hysteria2, TUIC и AnyTLS экспорта; три SS2022 экспорта TCP/UDP в RC.19. Отдельно нужны два хоста и прямой импорт в Happ, v2RayTun, Hiddify, Karing и графические Clash-клиенты |
 | Маршрутизация | Назначение узлов по группам | Правила выхода, WARP, каскады и диагностика маршрутов пока отсутствуют |
 | Учёт | Срок, трафик, квоты и защита от двойного учёта | Локальные проверки. Требуют разработки привязка устройств и расчётные периоды |
 | Биллинг | Ручной журнал и локальный подписанный симулятор | Реальные списания, возвраты, промокоды, Stars, клиентский бот и Mini App не подтверждены и не предлагаются |

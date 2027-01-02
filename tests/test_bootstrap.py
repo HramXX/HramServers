@@ -147,10 +147,20 @@ export ORIGINAL="$PATH"
             self.assertEqual(seen,[origin,'',origin])
 
     def test_combined_requires_https(self):
-        with patch.object(b,'BASE',self.work/'absent'),patch.object(subprocess,'run') as run:
+        root=self.work/'clean'
+        exists=Path.exists
+        def isolated(path):
+            if not path.is_relative_to(root):raise PermissionError(str(path))
+            return exists(path)
+        with (patch.object(Path,'exists',isolated),
+              patch.multiple(b,BASE=root/'base',CONFIG=root/'etc',JOURNAL=root/'journal'),
+              patch.object(b,'probe') as probe,
+              patch.object(b,'Path',side_effect={'/opt/hramnode':root/'node'}.__getitem__),
+              patch.object(subprocess,'run') as run):
             for url in ['', 'http://localhost', 'https://example.org:65536','https://a/abc']:
-                with self.assertRaisesRegex(ValueError,'HTTPS'):b.install(self.work,io.StringIO(url+'\n'),self.pem,'2')
+                with self.assertRaisesRegex(ValueError,'HTTPS'):b.install(root,io.StringIO(url+'\n'),self.pem,'2')
             run.assert_not_called()
+            probe.assert_not_called()
 
     def test_node_options(self):
         with patch.object(b,'probe'),patch.object(subprocess,'run') as run:

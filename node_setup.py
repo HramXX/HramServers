@@ -95,7 +95,8 @@ def serve():
         args+=['--meter',str(meter)]
         if (ROOT/'tls-ca.pem').exists():args+=['--local-ca',str(ROOT/'tls-ca.pem')]
     if (ROOT/'panel-ca.pem').exists():args+=['--ca',str(ROOT/'panel-ca.pem')]
-    if cfg['transport']=='reality':
+    if cfg['transport']=='aead':args+=['--ss2022']
+    elif cfg['transport']=='reality':
         reality(json.loads(mat.read_bytes()))
         args+=['--reality-file',str(mat)]
     else:
@@ -171,7 +172,7 @@ def stage(dest,args,token,cfg,binary,material):
             content=Path(src).read_bytes()
             need(b'PRIVATE KEY' not in content and b'BEGIN CERTIFICATE' in content,'Public certificate required')
             store(dest/name,content,0o644)
-    settings=dict(core=core_for(cfg),panel=args.panel,id=args.id,port=cfg['port'],host=cfg['host'],version=args.version,sha256=args.sha256,transport='reality' if args.reality else 'tls')
+    settings=dict(core=core_for(cfg),panel=args.panel,id=args.id,port=cfg['port'],host=cfg['host'],version=args.version,sha256=args.sha256,transport='aead' if cfg.get('wire')=='ss2022' else 'reality' if args.reality else 'tls')
     if getattr(args,'trust',None):settings['trust']=args.trust
     store(dest/'settings.json',json.dumps(settings).encode(),0o644)
 def read_token():
@@ -196,7 +197,7 @@ def install(a,auth=None):
         need(not (BASE/'pending').exists(),'Run recover first')
     binary=Path(a.binary).read_bytes()
     verify(binary,a.sha256,a.version)
-    need(bool(a.reality)!=bool(a.cert and a.key) and (not a.reality or not (a.key or a.cert or a.tls_ca)),'Choose either TLS certificate and key, or REALITY file')
+
     need(sys.stdin.isatty(),'Interactive terminal required')
     if auth is None:
         import bootstrap
@@ -206,6 +207,14 @@ def install(a,auth=None):
         token=read_token()
         cfg=authenticate(a.panel,a.id,token,a.ca)
     else:token,cfg=auth
+    ss=cfg.get('wire')=='ss2022'
+    if ss:
+        need(not (a.reality or a.cert or a.key or a.tls_ca or getattr(a,'meter',None)),'SS2022 uses AEAD only')
+        if first:
+            with socket.socket(socket.AF_INET,socket.SOCK_DGRAM) as sock:
+                try:sock.bind(('0.0.0.0',cfg['port']))
+                except OSError:raise SystemExit('UDP-порт занят') from None
+    else:need(bool(a.reality)!=bool(a.cert and a.key) and (not a.reality or not (a.key or a.cert or a.tls_ca)),'Choose either TLS certificate and key, or REALITY file')
     if core_for(cfg) in ('hysteria','sing-box'):
         pin=SING if core_for(cfg)=='sing-box' else HY2
         need(a.sha256==pin['binary'] and a.version==pin['version'] and len(binary)==pin.get('length',pin['size']),'Unexpected core pin')
@@ -218,10 +227,10 @@ def install(a,auth=None):
             sock.setsockopt(socket.SOL_SOCKET,socket.SO_REUSEADDR,1)
             try:sock.bind(('0.0.0.0',cfg['port']));sock.listen()
             except OSError:raise SystemExit('Не удалось занять TCP-порт узла. Проверьте ss -ltnp.') from None
-    material=private(a.reality or a.key)
+    material=b'aead' if ss else private(a.reality or a.key)
     local=reality(json.loads(material)) if a.reality else None
     node_agent.validate_local(cfg,cfg['host'],cfg['port'],local)
-    if not local:check_tls(a.cert,a.key,cfg['host'],a.tls_ca)
+    if not ss and not local:check_tls(a.cert,a.key,cfg['host'],a.tls_ca)
     unit=(ROOT/'linux/hramnode.service').read_bytes()
     name='v-'+secrets.token_hex(10)
     old='' if first else os.readlink(BASE/'current')

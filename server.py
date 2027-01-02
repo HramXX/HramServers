@@ -7,7 +7,10 @@ ROOT=Path(__file__).resolve().parent
 VERSION=(ROOT/"VERSION").read_text().strip()
 JOIN_FILE=ROOT/'join.sh'
 JOIN=JOIN_FILE.read_bytes() if JOIN_FILE.is_file() and not JOIN_FILE.is_symlink() and JOIN_FILE.stat().st_size<=1048576 else None
+def ss_key(seed,label):
+    return base64.b64encode(hmac.digest(seed,label.encode(),'sha256')[:16]).decode()
 SCHEMA="""
+CREATE TABLE IF NOT EXISTS ss_seeds(node TEXT PRIMARY KEY REFERENCES nodes(id) ON DELETE CASCADE,seed BLOB NOT NULL);
 PRAGMA foreign_keys=ON;
 CREATE TABLE IF NOT EXISTS referrals(customer TEXT PRIMARY KEY REFERENCES customers(id) ON DELETE CASCADE,sponsor TEXT REFERENCES customers(id) ON DELETE CASCADE);
 CREATE TABLE IF NOT EXISTS reminders(customer TEXT PRIMARY KEY REFERENCES customers(id) ON DELETE CASCADE,
@@ -137,11 +140,16 @@ class Store:
         c.execute('INSERT OR REPLACE INTO protocol_keys VALUES(?,?,?)',(key,uid(),uid()))
     def profile(self,c,key,b):
         if 'wire' in b:
-            if b['wire'] not in ('tcp','vision','grpc','xhttp','trojan','vmess','hy2','tuic','anytls'):raise ValueError('Недопустимый профиль')
+            if b['wire'] not in ('tcp','vision','grpc','xhttp','trojan','vmess','hy2','tuic','anytls','ss2022'):raise ValueError('Недопустимый профиль')
             c.execute('UPDATE nodes SET wire=? WHERE id=?',(b['wire'],key))
         if 'scope' in b:c.execute('UPDATE nodes SET scope=? WHERE id=?',(clean(b['scope'],64,False),key))
         wire=c.execute('SELECT wire FROM nodes WHERE id=?',(key,)).fetchone()[0]
         real=b.get('transport')=='reality' if 'transport' in b else bool(c.execute('SELECT 1 FROM reality WHERE node=?',(key,)).fetchone())
+        if wire=='ss2022':
+            if real or b.get('transport','aead')!='aead':raise ValueError('SS2022 требует AEAD без TLS')
+            c.execute('DELETE FROM reality WHERE node=?',(key,))
+            c.execute('INSERT OR IGNORE INTO ss_seeds VALUES(?,?)',(key,secrets.token_bytes(32)))
+            return
         if (wire=='trojan' and not real) or (wire in ('vmess','hy2','tuic','anytls') and real):raise ValueError('Trojan требует REALITY, VMess, Hysteria2, TUIC и AnyTLS требуют TLS')
         if 'transport' not in b:return
         mode=b['transport']
@@ -211,6 +219,7 @@ class Store:
                 a=c.execute('SELECT * FROM nodes WHERE id=?',(ident,)).fetchone()
                 if not a:raise ValueError('Узел не найден')
                 if action=='rotate':
+                    c.execute('UPDATE ss_seeds SET seed=? WHERE node=?',(secrets.token_bytes(32),ident))
                     t=token();c.execute("UPDATE nodes SET token_hash=?,heartbeat=0,revision='',error='' WHERE id=?",(digest(t),ident));self.audit(c,'Токен узла заменён',a['name']);return dict(id=ident,token=t)
                 if action=='toggle':
                     c.execute('UPDATE nodes SET enabled=1-enabled WHERE id=?',(ident,));self.audit(c,'Статус узла',a['name']);return {}
@@ -268,8 +277,14 @@ class Store:
                 if n['wire']=='vision':opts.update(flow='xtls-rprx-vision',fp='chrome')
                 elif n['wire']=='grpc':opts.update(type='grpc',serviceName='hram',mode='gun',alpn='h2')
                 elif n['wire']=='xhttp':opts.update(type='xhttp',path='/hram',mode='stream-one',alpn='h2')
+                if n['wire']=='ss2022':opts['security']='aead'
                 query=urllib.parse.urlencode(opts)
                 targets.append(dict(id=n['id'],name=n['name'],host=n['host'],port=n['port'],wire=n['wire'],security=opts['security'],formats=[f for f in formats.FORMATS if formats.supports(f,n['wire'])]))
+                if n['wire']=='ss2022':
+                    seed=c.execute('SELECT seed FROM ss_seeds WHERE node=?',(n['id'],)).fetchone()[0]
+                    pair=ss_key(seed,'server')+':'+ss_key(seed,'client:'+a['credential'])
+                    links.append(formats.share(n,pair,opts))
+                    continue
                 if n['wire']=='anytls':
                     password=c.execute('SELECT credential FROM anytls_keys WHERE customer=?',(a['id'],)).fetchone()[0]
                     links.append(formats.share(n,password,opts))
@@ -328,6 +343,10 @@ class Store:
         config=dict(port=n['port'],enabled=bool(n['enabled']),users=users)
         profile=c.execute("SELECT sni,pub,sid FROM reality WHERE node=?",(n['id'],)).fetchone()
         if profile:config['reality']=dict(profile)
+        if n['wire']=='ss2022':
+            seed=c.execute('SELECT seed FROM ss_seeds WHERE node=?',(n['id'],)).fetchone()[0]
+            config['master']=ss_key(seed,'server')
+            for u in users:u['id']=ss_key(seed,'client:'+u['id'])
         if n['wire']!='tcp':config['wire']=n['wire']
         config['revision']=digest(json.dumps(config,sort_keys=True));config['host']=n['host'];return config
 
@@ -416,6 +435,8 @@ class HTTP(http.server.BaseHTTPRequestHandler):
         if n and ((method=='GET' and n[2]=='config') or (method=='POST' and n[2]=='report')):
             t=self.headers.get('Authorization','').removeprefix('Bearer ')
             v=s.node_sync(n[1],t,self.body() if method=='POST' else None)
+            if v and n[2]=='config' and v.get('wire')=='ss2022' and self.headers.get('X-Hram-SS2022')!='1':
+                return self.respond(403,{'error':'Нужен агент RC.18 с SS2022'})
             if v and n[2]=='config' and v.get('wire')=='anytls' and self.headers.get('X-Hram-AnyTLS')!='1':
                 return self.respond(403,{'error':'Нужен агент RC.16 с AnyTLS'})
             if v and n[2]=='config' and v.get('wire')=='tuic' and self.headers.get('X-Hram-TUIC')!='5':

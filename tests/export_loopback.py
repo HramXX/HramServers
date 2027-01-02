@@ -35,19 +35,19 @@ def exercise(url,wire,reality,d,cert,binaries,socksport,origin,fetch):
             cfg['inbounds'][0]['port']=socksport
             v=cfg['outbounds'][0]
             v['settings']['address']='127.0.0.1'
-            if not reality:v['streamSettings']['tlsSettings']['certificates']=[dict(usage='verify',certificateFile=str(cert))]
+            if not reality and wire!='ss2022':v['streamSettings']['tlsSettings']['certificates']=[dict(usage='verify',certificateFile=str(cert))]
         elif fmt=='sing-box':
             cfg['inbounds'][0]['listen_port']=socksport
             v=cfg['outbounds'][1]
             v['server']='127.0.0.1'
-            if not reality:v['tls']['certificate_path']=str(cert)
+            if not reality and wire!='ss2022':v['tls']['certificate_path']=str(cert)
         else:
             cfg['socks-port']=socksport
             cfg['proxies'][0]['server']='127.0.0.1'
             if wire in ('hy2','tuic'):
                 import hashlib,ssl
                 cfg['proxies'][0]['fingerprint']=hashlib.sha256(ssl.PEM_cert_to_DER_cert(cert.read_text())).hexdigest()
-            if not reality:cfg['tls']={'custom-certifactes':[cert.read_text()]}
+            if not reality and wire!='ss2022':cfg['tls']={'custom-certifactes':[cert.read_text()]}
         validate()
         with (d/'diagnostics').open('wb') as log:
             proc=start([binary,*run],cwd=d,stdout=log,stderr=log)
@@ -55,6 +55,6 @@ def exercise(url,wire,reality,d,cert,binaries,socksport,origin,fetch):
                 time.sleep(1)
                 assert proc.poll() is None,fmt
                 fetch(socksport,origin)
-                print('PASS',fmt,wire,'REALITY' if reality else 'TLS',flush=True)
+                print('PASS',fmt,wire,'AEAD' if wire=='ss2022' else 'REALITY' if reality else 'TLS',flush=True)
             finally:
                 proc.terminate();proc.wait(timeout=8)

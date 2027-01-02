@@ -57,10 +57,14 @@ function layout(data){
  const nodes=el('section','block stack');nodes.append(el('h2','','Точки подключения'));
  if(!data.links.length)nodes.append(el('p','muted','Серверов пока нет.'));
  data.links.forEach((link,i)=>{
-   const n=data.targets[i],proto={trojan:'Trojan',vmess:'VMess',hy2:'Hysteria2',tuic:'TUIC v5',anytls:'AnyTLS'}[n.wire]||'VLESS';
-   const mode={vision:'Vision',grpc:'gRPC',xhttp:'XHTTP',hy2:'UDP',tuic:'UDP'}[n.wire]||'TCP';
+   const n=data.targets[i],proto={ss2022:'Shadowsocks 2022',trojan:'Trojan',vmess:'VMess',hy2:'Hysteria2',tuic:'TUIC v5',anytls:'AnyTLS'}[n.wire]||'VLESS';
+   const mode={ss2022:'TCP + UDP',vision:'Vision',grpc:'gRPC',xhttp:'XHTTP',hy2:'UDP',tuic:'UDP'}[n.wire]||'TCP';
    const card=el('article','portal-node');
    card.append(el('strong','',n.name),el('p','muted',n.host+':'+n.port+' · '+proto+' / '+mode+' / '+n.security.toUpperCase()),el('div','token',link),button('Копировать '+proto,link));
+   if(n.wire==='ss2022'){
+     const qr=qrcode(0,'M');qr.addData(link);qr.make()
+     const img=el('img','qr');img.src=qr.createDataURL(4,16);img.alt='QR Shadowsocks 2022';card.append(img)
+   }
    nodes.append(card)
  })
  if(data.links.length)selectFormat();

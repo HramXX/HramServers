@@ -88,6 +88,9 @@ def materials(a,cfg,cur):
     a.reality=a.cert=a.key=None
     same=cur and json.loads((cur/'settings.json').read_bytes())['host']==host
     old=cur/'private/material' if cur else None
+    if cfg.get('wire')=='ss2022':
+        need(not a.tls_ca,'SS2022 uses AEAD only')
+        return
     if cfg.get('reality'):
         path=Path('/root/reality.json')
         if same and not (cur/'chain.pem').exists() and not path.exists():path=old
@@ -118,15 +121,17 @@ def enroll(a,trust):
     cfg=ns.authenticate(a.panel,a.id,token,a.ca)
     if ns.core_for(cfg)=='hysteria':pin=ns.HY2
     if ns.core_for(cfg)=='sing-box':pin=ns.SING
-    print('Адрес узла',ns.core_for(cfg),cfg['host'],cfg['port'],'·','REALITY' if cfg.get('reality') else 'TLS')
+    print('Адрес узла',ns.core_for(cfg),cfg['host'],cfg['port'],'·','AEAD 2022 TCP+UDP' if cfg.get('wire')=='ss2022' else 'REALITY' if cfg.get('reality') else 'TLS')
     materials(a,cfg,cur)
     a.command='update' if cur else 'install'
     a.version=pin['version'];a.sha256=pin['binary'];a.trust=trust
     binary=obtain(pin,cur)
     meter=obtain(ns.HY2,cur) if pin==ns.SING else None
     fields=dict(core=ns.core_for(cfg),trust=trust,host=cfg['host'],port=cfg['port'],version=a.version,sha256=a.sha256)
+    fields['transport']='aead' if cfg.get('wire')=='ss2022' else 'reality' if cfg.get('reality') else 'tls'
     if cur and matches(cur,fields,token,binary):
         files=[(a.reality or a.key,'private/material'),(a.cert,'chain.pem'),(a.ca,'panel-ca.pem'),(a.tls_ca,'tls-ca.pem')]
+        if cfg.get('wire')=='ss2022':files=files[1:]
         unchanged=all((Path(src).read_bytes()==(cur/name).read_bytes() if src and (cur/name).exists() else not src and not (cur/name).exists()) for src,name in files)
         if meter:unchanged=unchanged and (cur/'hysteria').is_file() and (cur/'hysteria').read_bytes()==meter
         if unchanged and all((cur/f).read_bytes()==(ns.ROOT/f).read_bytes() for f in ['VERSION','node_setup.py','node_agent.py','hysteria_agent.py','tuic_agent.py']):

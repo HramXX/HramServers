@@ -5,9 +5,12 @@ from urllib.parse import urlsplit,parse_qsl,unquote,urlencode,quote
 FORMATS=('xray','sing-box','mihomo')
 def supports(fmt,wire):
     if wire in ('hy2','tuic','anytls'):return fmt in ('sing-box','mihomo')
-    return fmt in FORMATS and wire in ('tcp','vision','grpc','xhttp','trojan','vmess') and not (fmt=='sing-box' and wire=='xhttp')
+    return fmt in FORMATS and wire in ('tcp','vision','grpc','xhttp','trojan','vmess','ss2022') and not (fmt=='sing-box' and wire=='xhttp')
 
+SS='2022-blake3-aes-128-gcm'
 def share(node,credential,opts):
+    if node['wire']=='ss2022':
+        return f"ss://{SS}:{quote(credential,safe='')}@{node['host']}:{node['port']}#{quote(node['name'],safe='')}" 
     if node['wire']=='anytls' and opts['security']=='tls':
         return f"anytls://{credential}@{node['host']}:{node['port']}/?sni={node['host']}#{quote(node['name'],safe='')}"
     if node['wire']=='tuic' and opts['security']=='tls':
@@ -66,6 +69,12 @@ def protocol_item(fmt,link,index):
     return item
 
 def outbound(fmt,link,index):
+    if link.startswith('ss://'):
+        u=urlsplit(link);label='SS2022-'+str(index);password=unquote(u.password)
+        if fmt=='xray':return dict(tag=label,protocol='shadowsocks',settings=dict(address=u.hostname,port=u.port,method=SS,password=password))
+        if fmt=='sing-box':return dict(type='shadowsocks',tag=label,server=u.hostname,server_port=u.port,method=SS,password=password)
+        if fmt=='mihomo':return dict(type='ss',name=label,server=u.hostname,port=u.port,cipher=SS,password=password,udp=True)
+        raise ValueError('Unsupported format')
     if link.startswith('anytls://'):
         u=urlsplit(link)
         label=f'HS {index} · {unquote(u.fragment)}'
@@ -134,7 +143,7 @@ def generate(data,fmt,node=None):
            if fmt in info['formats'] and (node is None or info['id']==node)]
     if not items:return None
     if fmt=='xray':
-        return dict(log=dict(loglevel='warning'),inbounds=[dict(listen='127.0.0.1',port=10808,protocol='socks',settings=dict(auth='noauth'))],outbounds=items)
+        return dict(log=dict(loglevel='warning'),inbounds=[dict(listen='127.0.0.1',port=10808,protocol='socks',settings=dict(auth='noauth',udp=any(v['protocol']=='shadowsocks' for v in items)))],outbounds=items)
     if fmt=='sing-box':
         selector=dict(type='selector',tag='HramServers',outbounds=[v['tag'] for v in items])
         return dict(inbounds=[dict(type='socks',listen='127.0.0.1',listen_port=10808)],outbounds=[selector,*items],route=dict(final='HramServers'))

@@ -8,6 +8,31 @@ class Protocols(unittest.TestCase):
     setUp=base.Integration.setUp
     tearDown=base.Integration.tearDown
     req=base.Integration.req
+    def test_ss2022(self):
+        s=self.store
+        u=s.change('customers',None,dict(name='QA',enabled=True,expires=server.now()+5000))['id']
+        args=dict(name='SS',host='ss.example',region='Lab',port=8443,enabled=True,wire='ss2022',transport='aead')
+        n=s.change('nodes',None,args)
+        for mode in ['tls','reality']:
+            with self.assertRaises(ValueError):s.change('nodes',n['id'],dict(args,transport=mode))
+        path='/api/node/'+n['id']+'/config'
+        h={'Authorization':'Bearer '+n['token'],'X-Hram-Profiles':'1'}
+        self.req(path,headers=h,expect=403)
+        h['X-Hram-SS2022']='1'
+        def read():return node_agent.validate_remote(self.req(path,headers=h))
+        a=read()
+        self.assertEqual(a,read())
+        self.assertNotEqual(a['master'],a['users'][0]['id'])
+        for v in [a['master'],a['users'][0]['id']]:
+            self.assertEqual(len(base64.b64decode(v,validate=True)),16)
+            self.assertNotIn(v,str(s.report()))
+        s.action('customers',u,'rotate',{})
+        b=read();self.assertNotEqual(a['users'],b['users']);self.assertEqual(a['master'],b['master'])
+        token=s.action('nodes',n['id'],'rotate',{})['token']
+        self.req(path,headers=h,expect=401)
+        h['Authorization']='Bearer '+token
+        self.assertNotEqual(b['master'],read()['master'])
+
     def test_protocols(self):
         s=self.store
         uid=s.change('customers',None,dict(name='QA',enabled=True,expires=server.now()+5000))['id']

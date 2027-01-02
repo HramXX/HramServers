@@ -11,13 +11,18 @@ def validate_remote(payload):
     if not isinstance(payload,dict) or type(payload.get('port')) is not int or not 1<=payload['port']<=65535 or type(payload.get('enabled')) is not bool:raise ValueError('invalid configuration')
     users=payload.get('users')
     if not isinstance(users,list) or len(users)>100000:raise ValueError('invalid users')
+    ss=payload.get('wire')=='ss2022'
+    if ss:
+        keys=[payload.get('master')]+[u['id'] for u in users]
+        if any(not isinstance(v,str) or not re.fullmatch('[a-zA-Z0-9+/]{21}[AQgw]==',v) for v in keys) or len(set(keys))!=len(keys):raise ValueError('Invalid SS2022 keys')
     for u in users:
-        if str(uuid.UUID(u['id']))!=u['id'] or str(uuid.UUID(u['customer']))!=u['customer'] or type(u.get('expires')) is not int:raise ValueError('invalid credential')
+        if (not ss and str(uuid.UUID(u['id']))!=u['id']) or str(uuid.UUID(u['customer']))!=u['customer'] or type(u.get('expires')) is not int:raise ValueError('invalid credential')
     raw={k:payload[k] for k in ('port','enabled','users')}
     if 'wire' in payload:
-        if payload['wire'] not in ('vision','grpc','xhttp','trojan','vmess','hy2','tuic','anytls'):raise ValueError('Invalid profile')
-        if payload['wire']=='trojan' and not payload.get('reality') or payload['wire'] in ('vmess','hy2','tuic','anytls') and 'reality' in payload:raise ValueError('Invalid transport')
+        if payload['wire'] not in ('vision','grpc','xhttp','trojan','vmess','hy2','tuic','anytls','ss2022'):raise ValueError('Invalid profile')
+        if payload['wire']=='trojan' and not payload.get('reality') or payload['wire'] in ('vmess','hy2','tuic','anytls','ss2022') and 'reality' in payload:raise ValueError('Invalid transport')
         if payload['wire']=='tuic' and any(not re.fullmatch('[A-Za-z0-9_-]{43}',u.get('password','')) for u in users):raise ValueError('Invalid TUIC account')
+        if ss:raw['master']=payload['master']
         raw['wire']=payload['wire']
     if 'reality' in payload:raw['reality']=payload['reality']
     if payload.get('revision')!=hashlib.sha256(json.dumps(raw,sort_keys=True).encode()).hexdigest():raise ValueError('revision mismatch')
@@ -25,6 +30,11 @@ def validate_remote(payload):
 def render_config(p,cert,key,stamp,listen='0.0.0.0'):
     live=[{'id':u['id'],'email':u['customer'],'level':0} for u in p['users'] if u['expires']>stamp] if p['enabled'] else []
     wire=p.get('wire','tcp')
+    if wire=='ss2022':
+        if cert or key or p.get('reality'):raise ValueError('SS2022 uses AEAD')
+        for u in live:u['password']=u.pop('id')
+        settings=dict(network='tcp,udp',method='2022-blake3-aes-128-gcm',password=p['master'],clients=live)
+        return dict(log=dict(loglevel='none'),inbounds=[dict(tag='hram-ss',listen=listen,port=p['port'],protocol='shadowsocks',settings=settings)],outbounds=[dict(tag='direct',protocol='freedom')])
     if wire not in ('tcp','vision','grpc','xhttp','trojan','vmess'):raise ValueError('Invalid profile')
     if wire=='vision':
         for user in live:user['flow']='xtls-rprx-vision'
@@ -55,7 +65,7 @@ class Client:
         self.runtime='unknown';self.version=''
         self.url=url.rstrip('/')+'/api/node/'+str(uuid.UUID(ident));self.token=token
     def request(self,path,data=None):
-        headers={'Authorization':'Bearer '+self.token,'X-Hram-Profiles':'1','X-Hram-Protocols':'1','X-Hram-Hysteria':'2','X-Hram-TUIC':'5','X-Hram-AnyTLS':'1'}
+        headers={'Authorization':'Bearer '+self.token,'X-Hram-Profiles':'1','X-Hram-Protocols':'1','X-Hram-Hysteria':'2','X-Hram-TUIC':'5','X-Hram-AnyTLS':'1','X-Hram-SS2022':'1'}
         raw=None
         if data is not None:headers['Content-Type']='application/json';raw=json.dumps(data).encode()
         with self.opener.open(urllib.request.Request(self.url+'/'+path,data=raw,headers=headers),timeout=10) as r:
@@ -64,7 +74,7 @@ class Client:
     def report(self,revision,error,traffic=None):return self.request('report',{'revision':revision,'error':error[:400],'traffic':traffic or [],'runtime':self.runtime,'binary':self.version})
 class Runner:
     def __init__(self,binary,cert,key,directory,listen="0.0.0.0",log=None):
-        self.reality=None
+        self.reality=None;self.ss=False;self.fault=False
         self.binary=str(Path(binary).resolve());self.cert=Path(cert).resolve() if cert else None;self.key=Path(key).resolve() if key else None;self.directory=Path(directory).resolve()
         self.directory.mkdir(mode=0o700,parents=True,exist_ok=True)
         if (cert or key) and (not self.cert or not self.key or not self.cert.is_file() or not self.key.is_file()):raise ValueError('TLS certificate or key missing')
@@ -85,15 +95,21 @@ class Runner:
         try:
             r=subprocess.run([self.binary,'api','statsquery','--server=127.0.0.1:'+str(self.stats_port),'-pattern','user>>>'],capture_output=True,timeout=5,check=True)
             data=json.loads(r.stdout)
+            if self.ss and (not isinstance(data,dict) or set(data)-{'stat'}):raise ValueError('Invalid stats')
             for x in data.get('stat',[]):
                 m=re.fullmatch(r'user>>>([a-f0-9-]{36})>>>traffic>>>(uplink|downlink)',x.get('name',''))
+                if self.ss and (not m or int(x.get('value',0))<0):raise ValueError('Invalid stats')
                 if not m:continue
                 k=(self.run_id,m[1]);item=self.pending.setdefault(k,{'run':self.run_id,'customer':m[1],'up':0,'down':0})
                 direction='up' if m[2]=='uplink' else 'down';item[direction]=max(item[direction],int(x.get('value',0)))
             if self.pending:self.persist()
-        except (OSError,ValueError,subprocess.SubprocessError):pass
+        except (OSError,ValueError,subprocess.SubprocessError,TypeError,AttributeError):
+            if self.ss:self.fault=True
     def flush(self,client,revision,error):
         self.collect()
+        if self.fault:
+            self.stop()
+            raise RuntimeError('SS2022 statistics unavailable')
         items=list(self.pending.values())
         if not items:client.report(revision,error);return
         for i in range(0,len(items),300):
@@ -119,7 +135,7 @@ class Runner:
                 self.stop()
                 raise
         cfg['api']={'tag':'stats','listen':'127.0.0.1:'+str(self.stats_port),'services':['StatsService']};cfg['stats']={};cfg['policy']={'levels':{'0':{'statsUserUplink':True,'statsUserDownlink':True}}}
-        if self.log:cfg['log']['loglevel']='debug'
+        if self.log and p.get('wire')!='ss2022':cfg['log']['loglevel']='debug'
         data=json.dumps(cfg,sort_keys=True).encode();sig=hashlib.sha256(data).hexdigest()
         if sig==self.signature and self.proc and self.proc.poll() is None:return
         fd,path=tempfile.mkstemp(prefix='hram-',suffix='.json',dir=self.directory);path=Path(path)
@@ -129,6 +145,10 @@ class Runner:
             if checked.returncode:raise RuntimeError('Xray configuration rejected (check local version and certificate)')
             if check_only:return
             self.stop()
+            if self.fault:
+                self.fault=False
+                raise RuntimeError('Previous stats failure')
+            self.ss=p.get('wire')=='ss2022';self.fault=False
             self.proc=subprocess.Popen([self.binary,'run','-config',str(path)],stdin=subprocess.DEVNULL,stdout=self.log or subprocess.DEVNULL,stderr=self.log or subprocess.DEVNULL)
             time.sleep(.5)
             if self.proc.poll() is not None:raise RuntimeError('Xray failed to start (check port and certificate permissions)')
@@ -153,9 +173,11 @@ def main():
     p.add_argument('--meter');p.add_argument('--local-ca')
     p.add_argument('--core',choices=['xray','hysteria','sing-box'],default='xray')
     p.add_argument('--port',type=int)
+    p.add_argument('--ss2022',action='store_true')
     p.add_argument('--check',action='store_true')
     a=p.parse_args()
-    if not a.reality_file and not (a.cert and a.key):p.error('TLS certificate and key required')
+    if a.ss2022 and (a.core!="xray" or a.cert or a.key or a.reality_file):p.error("SS2022 uses AEAD only")
+    if not a.ss2022 and not a.reality_file and not (a.cert and a.key):p.error('TLS certificate and key required')
     client=Client(a.panel,a.id,Path(a.token_file).read_text().strip(),a.ca)
     client.version=a.version or ''
     factory=Runner
@@ -174,6 +196,7 @@ def main():
                 current=client.config()
                 try:
                     if {'hy2':'hysteria','tuic':'sing-box','anytls':'sing-box'}.get(current.get('wire'),'xray')!=a.core:raise ValueError('Core mismatch')
+                    if a.ss2022!=(current.get('wire')=='ss2022'):raise ValueError('Profile mismatch')
                     validate_local(current,a.host,a.port,runner.reality)
                 except (ValueError,KeyError):
                     cached=None;runner.stop()
@@ -201,7 +224,7 @@ def main():
                 runner.flush(client,rev,error)
                 if not ready and rev and not error:notify_ready();ready=True
             except Exception:
-                if a.core!='xray' and runner.fault:
+                if (a.core!='xray' or a.ss2022) and runner.fault:
                     runner.stop();rev='';client.runtime='error'
                     try:client.report('','Traffic statistics unavailable')
                     except Exception:pass
