@@ -9,6 +9,16 @@ def platform_pin(system,arch):
     return json.loads((ns.ROOT/'xray-pins.json').read_bytes())['linux-x86_64']
 
 def extract(pin,data):
+    if pin.get('core')=='sing-box':
+        import tarfile
+        need(pin==ns.SING and len(data)==pin['size'] and ns.digest(data)==pin['archive'],'sing-box archive mismatch')
+        member='sing-box-'+pin['version']+'-linux-amd64/sing-box'
+        with tarfile.open(fileobj=io.BytesIO(data),mode='r:gz') as archive:
+            found=[f for f in archive if f.name==member]
+            need(len(found)==1 and found[0].isfile() and found[0].size==pin['length'],'sing-box archive layout')
+            binary=archive.extractfile(found[0]).read(pin['length']+1)
+        ns.verify(binary,pin['binary'],pin['version'])
+        return binary
     if pin.get('core')=='hysteria':
         need(pin==ns.HY2 and len(data)==pin['size'] and ns.digest(data)==pin['binary'],'Hysteria SHA-256 or size')
         return data
@@ -20,6 +30,13 @@ def extract(pin,data):
     return binary
 
 def obtain(pin,current=None):
+    if pin.get('core')=='sing-box':
+        if current and (current/'sing-box').is_file():
+            binary=(current/'sing-box').read_bytes()
+            if ns.digest(binary)==pin['binary']:return binary
+        print('Загрузка sing-box',pin['version'],'· SagerNet/sing-box',flush=True)
+        url='https://github.com/SagerNet/sing-box/releases/download/v{version}/sing-box-{version}-linux-amd64.tar.gz'.format(**pin)
+        return extract(pin,boot.get(url,pin['size']))
     if pin.get('core')=='hysteria':
         if current and (current/'hysteria').is_file():
             binary=(current/'hysteria').read_bytes()
@@ -97,22 +114,28 @@ def enroll(a,trust):
     token=ns.read_token()
     cfg=ns.authenticate(a.panel,a.id,token,a.ca)
     if ns.core_for(cfg)=='hysteria':pin=ns.HY2
+    if ns.core_for(cfg)=='sing-box':pin=ns.SING
     print('Адрес узла',ns.core_for(cfg),cfg['host'],cfg['port'],'·','REALITY' if cfg.get('reality') else 'TLS')
     materials(a,cfg,cur)
     a.command='update' if cur else 'install'
     a.version=pin['version'];a.sha256=pin['binary'];a.trust=trust
     binary=obtain(pin,cur)
+    meter=obtain(ns.HY2,cur) if pin==ns.SING else None
     fields=dict(core=ns.core_for(cfg),trust=trust,host=cfg['host'],port=cfg['port'],version=a.version,sha256=a.sha256)
     if cur and matches(cur,fields,token,binary):
         files=[(a.reality or a.key,'private/material'),(a.cert,'chain.pem'),(a.ca,'panel-ca.pem'),(a.tls_ca,'tls-ca.pem')]
         unchanged=all((Path(src).read_bytes()==(cur/name).read_bytes() if src and (cur/name).exists() else not src and not (cur/name).exists()) for src,name in files)
-        if unchanged and all((cur/f).read_bytes()==(ns.ROOT/f).read_bytes() for f in ['VERSION','node_setup.py','node_agent.py','hysteria_agent.py']):
+        if meter:unchanged=unchanged and (cur/'hysteria').is_file() and (cur/'hysteria').read_bytes()==meter
+        if unchanged and all((cur/f).read_bytes()==(ns.ROOT/f).read_bytes() for f in ['VERSION','node_setup.py','node_agent.py','hysteria_agent.py','tuic_agent.py']):
             if subprocess.run(['systemctl','is-active','--quiet',ns.UNIT.name]).returncode:ns.restart()
             print('Узел уже установлен. Токен проверен, запуск подтверждён.')
             return
     with tempfile.TemporaryDirectory(dir='/var/tmp') as d:
         a.binary=str(Path(d)/ns.core_for(cfg))
         ns.store(Path(a.binary),binary)
+        if meter:
+            a.meter=str(Path(d)/'hysteria')
+            ns.store(Path(a.meter),meter)
         ns.install(a,(token,cfg))
 
 def generate_local(host,dest=Path('/root/reality.json')):

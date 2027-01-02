@@ -4,10 +4,14 @@ from urllib.parse import urlsplit,parse_qsl,unquote,urlencode,quote
 
 FORMATS=('xray','sing-box','mihomo')
 def supports(fmt,wire):
-    if wire=='hy2':return fmt in ('sing-box','mihomo')
+    if wire in ('hy2','tuic'):return fmt in ('sing-box','mihomo')
     return fmt in FORMATS and wire in ('tcp','vision','grpc','xhttp','trojan','vmess') and not (fmt=='sing-box' and wire=='xhttp')
 
 def share(node,credential,opts):
+    if node['wire']=='tuic' and opts['security']=='tls':
+        ident,password=credential
+        query=urlencode(dict(sni=node['host'],alpn='h3',congestion_control='cubic',udp_relay_mode='native'))
+        return f"tuic://{ident}:{password}@{node['host']}:{node['port']}/?{query}#{quote(node['name'],safe='')}"
     if node['wire']=='hy2' and opts['security']=='tls':
         import hashlib
         name=hashlib.sha256(('hy2:'+credential).encode()).hexdigest()[:24]
@@ -60,6 +64,18 @@ def protocol_item(fmt,link,index):
     return item
 
 def outbound(fmt,link,index):
+    if link.startswith('tuic://'):
+        u=urlsplit(link)
+        label=f'HS {index} · {unquote(u.fragment)}'
+        item=dict(type='tuic',uuid=u.username,password=u.password,server=u.hostname)
+        if fmt=='mihomo':
+            item.update(name=label,port=u.port,sni=u.hostname,alpn=['h3'],udp=True)
+            item.update({'udp-relay-mode':'native','congestion-controller':'cubic','reduce-rtt':False})
+        elif fmt=='sing-box':
+            item.update(tag=label,server_port=u.port,congestion_control='cubic',udp_relay_mode='native',
+                        zero_rtt_handshake=False,tls=dict(enabled=True,server_name=u.hostname,alpn=['h3']))
+        else:raise ValueError('Unsupported format')
+        return item
     if link.startswith('hysteria2://'):
         u=urlsplit(link)
         label=f'HS {index} · {unquote(u.fragment)}'

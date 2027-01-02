@@ -4,7 +4,7 @@ from pathlib import Path
 
 def exercise(url,wire,reality,d,cert,binaries,socksport,origin,fetch):
     for fmt,binary in zip(('xray','sing-box','mihomo'),binaries,strict=True):
-        if wire=='hy2' and fmt=='xray':continue
+        if wire in ('hy2','tuic') and fmt=='xray':continue
         if wire=='xhttp' and fmt=='sing-box':continue
         with urllib.request.urlopen(url+'/'+fmt,timeout=6) as response:
             cfg=json.load(response)
@@ -36,7 +36,7 @@ def exercise(url,wire,reality,d,cert,binaries,socksport,origin,fetch):
         else:
             cfg['socks-port']=socksport
             cfg['proxies'][0]['server']='127.0.0.1'
-            if wire=='hy2':
+            if wire in ('hy2','tuic'):
                 import hashlib,ssl
                 cfg['proxies'][0]['fingerprint']=hashlib.sha256(ssl.PEM_cert_to_DER_cert(cert.read_text())).hexdigest()
             if not reality:cfg['tls']={'custom-certifactes':[cert.read_text()]}

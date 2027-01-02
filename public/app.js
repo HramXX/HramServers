@@ -85,8 +85,8 @@ function sorted(key,items,fields){
 function table(headers,rows){
  return rows.length?'<div class="table-wrap"><table><thead><tr>'+headers.map(h=>'<th>'+h+'</th>').join('')+'</tr></thead><tbody>'+rows.map(cells=>'<tr>'+cells.map((cell,i)=>'<td data-title="'+headers[i]+'">'+cell+'</td>').join('')+'</tr>').join('')+'</tbody></table></div>':empty('Нет записей по выбранным условиям')
 }
-const wires={tcp:'TCP',vision:'TCP · Vision',xhttp:'XHTTP · stream-one',grpc:'gRPC · gun',trojan:'Trojan · TCP',vmess:'VMess · TCP',hy2:'Hysteria2 · UDP'}
-const wireLabel=x=>(['trojan','vmess','hy2'].includes(x.wire)?'':'VLESS · ')+(wires[x.wire]||'TCP')
+const wires={tcp:'TCP',vision:'TCP · Vision',xhttp:'XHTTP · stream-one',grpc:'gRPC · gun',trojan:'Trojan · TCP',vmess:'VMess · TCP',hy2:'Hysteria2 · UDP',tuic:'TUIC v5 · UDP'}
+const wireLabel=x=>(['trojan','vmess','hy2','tuic'].includes(x.wire)?'':'VLESS · ')+(wires[x.wire]||'TCP')
 function nodeRows(){
  return table(['Узел','Состояние','Транспорт','Синхронизация','Трафик ↑ / ↓','Действия'],sorted('nodes',S.nodes,x=>[x.name,x.host,x.region,wireLabel(x),x.reality?'REALITY':'TLS']).map(x=>[
  '<h3>'+esc(x.name)+'</h3><small>'+esc(x.region)+' · '+esc(x.host)+':'+x.port+'</small>',
@@ -171,18 +171,18 @@ const drafts=new Map()
 function wizard(id){
  const x=get('nodes',id)
  if(!x){dlg.close();return notify('Узел удалён')}
- const d=drafts.get(id)||{method:S.join_sha?'auto':'expert',kind:'remote',panel:S.settings.public_url||(/^https:/.test(location.origin)?location.origin:''),binary:'/opt/stage/xray',cert:'/root/fullchain.pem',key:'/root/key.pem',reality:'/root/reality.json'}
+ const d=drafts.get(id)||{method:S.join_sha?'auto':'expert',kind:'remote',panel:S.settings.public_url||(/^https:/.test(location.origin)?location.origin:''),binary:'/opt/stage/'+({tuic:'sing-box',hy2:'hysteria'}[x.wire]||'xray'),meter:'/opt/stage/hysteria',cert:'/root/fullchain.pem',key:'/root/key.pem',reality:'/root/reality.json'}
  drafts.set(id,d)
  const fallback=x.heartbeat&&x.heartbeat<=S.time-90?'Нет свежего сигнала. Проверьте службу, сеть и сертификат.':!x.heartbeat?'Агент ещё не отчитался. После установки обновите статус.':!x.synced?'Проверьте порт, домен и профиль на узле.':'Отчёт получен. Проверьте доступность через VPN-клиент.'
  const line=(label,key)=>field(label,key,d[key]||'','text',false)
- const core=x.wire==='hy2'?'Hysteria':'Xray'
+ const core=x.wire==='tuic'?'sing-box':x.wire==='hy2'?'Hysteria':'Xray'
  showWindow('Подключение · '+x.name,'<div class="node-guide" id="join"><section><b>01 / Размещение</b>'+
  selectField('Где запустить агент','kind',[{id:'remote',name:'Отдельный VPS'},{id:'local',name:'На сервере панели'}],d.kind)+'<p id="where"></p><p>'+esc(x.host)+':'+x.port+' · '+wireLabel(x)+' / '+(x.reality?'REALITY · '+esc(x.profile?.sni):'TLS')+'</p></section>'+
  '<section><b>02 / Подключение</b>'+selectField('Способ установки','method',[...(S.join_sha?[{id:'auto',name:'Одна команда · '+core+' автоматически'}]:[]),{id:'expert',name:'Вручную из исходников'}],d.method)+
  (S.join_sha?'':'<p>В этой сборке нет подписанного комплекта. Доступен ручной способ.</p>')+
  '<div class="form-grid">'+line('HTTPS-адрес панели','panel')+line('Свой CA панели · путь при необходимости','ca')+'</div>'+
- '<div id="automatic"><p>Ubuntu 24.04 или Debian 12 · x86_64. Узел проверит подпись комплекта, загрузит '+(x.wire==='hy2'?'Hysteria 2.14.2 из apernet/hysteria и сверит размер и SHA-256. Разрешите UDP на порту '+x.port+' в правилах вашего VPS.':'Xray из XTLS/Xray-core и сверит хеши архива и бинарника.')+'</p><p>'+(x.reality?'Подготовьте на узле файл /root/reality.json из шага создания профиля.':'Используются локальные сертификаты Let’s Encrypt. Если они не найдены, укажите пути в терминале.')+'</p><p>Сверьте адрес панели перед запуском. Повторите команду после замены токена.</p></div>'+
- '<div id="expert" class="form-grid"><p class="full">Запускайте из проверенной копии исходников. Сверьте SHA-256 файла '+core+'.</p>'+line('Путь к '+core,'binary')+line('Версия '+core+' · X.Y.Z','version')+line('SHA-256 бинарника','sha')+(x.reality?line('Профиль REALITY','reality'):line('Цепочка сертификатов','cert')+line('Путь к приватному ключу','key'))+'</div><p id="check" role="status"></p><pre id="command" hidden></pre><button id="copy-command" type="button" class="btn primary" disabled>Копировать команду</button><p>Токен вводится только в скрытом запросе установщика. При утрате замените его через «Управление». DNS и firewall настройте самостоятельно.</p></section>'+
+ '<div id="automatic"><p>Ubuntu 24.04 или Debian 12 · x86_64. Узел проверит подпись комплекта, загрузит '+(x.wire==='tuic'?'sing-box 1.14.13 и Hysteria 2.14.2, проверит SHA-256 обоих файлов. Откройте только UDP '+x.port+' для клиентов. Второй процесс доступен лишь на этом сервере.':x.wire==='hy2'?'Hysteria 2.14.2 из apernet/hysteria и сверит размер и SHA-256. Разрешите UDP на порту '+x.port+' в правилах вашего VPS.':'Xray из XTLS/Xray-core и сверит хеши архива и бинарника.')+'</p><p>'+(x.reality?'Подготовьте на узле файл /root/reality.json из шага создания профиля.':'Используются локальные сертификаты Let’s Encrypt. Если они не найдены, укажите пути в терминале.')+'</p><p>Сверьте адрес панели перед запуском. Повторите команду после замены токена.</p></div>'+
+ '<div id="expert" class="form-grid"><p class="full">Запускайте из проверенной копии исходников. Сверьте SHA-256 файла '+core+'.</p>'+line('Путь к '+core,'binary')+(x.wire==='tuic'?line('Путь к Hysteria 2.14.2','meter'):'')+line('Версия '+core+' · X.Y.Z','version')+line('SHA-256 бинарника','sha')+(x.reality?line('Профиль REALITY','reality'):line('Цепочка сертификатов','cert')+line('Путь к приватному ключу','key'))+'</div><p id="check" role="status"></p><pre id="command" hidden></pre><button id="copy-command" type="button" class="btn primary" disabled>Копировать команду</button><p>Токен вводится только в скрытом запросе установщика. При утрате замените его через «Управление». DNS и firewall настройте самостоятельно.</p></section>'+
  '<section><b>03 / Состояние агента</b><p>'+status(x.status)+' · '+esc(nodeRuntime(x))+' · '+core+' '+esc(x.binary||'версия неизвестна')+'</p><p>Последний сигнал · '+(x.heartbeat?time(x.heartbeat):'нет')+'<br>Подписок · '+(x.eligible??'—')+'<br>Ревизия агента · '+esc(x.revision?.slice(0,12)||'нет')+'<br>Ревизия панели · '+esc(x.expected?.slice(0,12)||'нет')+'</p><p class="'+(x.error?'error':'hint')+'">'+esc(x.error||fallback)+'</p><pre>sudo systemctl status hramnode --no-pager</pre>'+button('Проверить статус','probe:nodes:'+id,'primary')+'</section></div>')
  const box=document.querySelector('#join'),copy=box.querySelector('#copy-command'),pre=box.querySelector('#command')
  const sync=()=>{
@@ -191,7 +191,7 @@ function wizard(id){
   const auto=d.method==='auto'
   box.querySelector('#expert').hidden=auto
   box.querySelector('#automatic').hidden=!auto
-  const keys=auto?(d.ca?['ca']:[]):['binary',...(x.reality?['reality']:['cert','key']),...(d.ca?['ca']:[])]
+  const keys=auto?(d.ca?['ca']:[]):['binary',...(x.wire==='tuic'?['meter']:[]),...(x.reality?['reality']:['cert','key']),...(d.ca?['ca']:[])]
   const valid=/^https:\/\/[a-zA-Z0-9.-]+(:[0-9]{1,5})?$/.test(d.panel)&&(()=>{try{return new URL(d.panel).port!=='0'}catch{return false}})()
   let err=''
   if(!valid)err='Укажите HTTPS-адрес без пути.'
@@ -311,11 +311,11 @@ if(f.elements.transport){
  const sync=()=>{const box=f.querySelector('#reality-inputs');box.hidden=f.elements.transport.value!=='reality';box.querySelectorAll('input').forEach(el=>el.disabled=box.hidden)}
  const help=()=>{
   const wire=f.elements.wire.value
-  const forced={trojan:'reality',vmess:'tls',hy2:'tls'}[wire]
+  const forced={trojan:'reality',vmess:'tls',hy2:'tls',tuic:'tls'}[wire]
   for(const opt of f.elements.transport.options)opt.disabled=!!forced&&opt.value!==forced
   if(forced)f.elements.transport.value=forced
   sync()
-  const desc={hy2:'Hysteria2 · QUIC поверх UDP. Укажите DNS-имя сертификата и свободный UDP-порт. Нужен агент RC.14. Проверьте правила UDP в firewall.',trojan:'Trojan работает только с REALITY. Нужен агент RC.13.',vmess:'VMess AEAD с TLS и проверкой сертификата. Нужен агент RC.13.',tcp:'Стандартный TCP. Совместим с прежними агентами.',vision:'Vision поверх TCP · xtls-rprx-vision.',grpc:'HTTP/2 · сервис hram, режим gun.',xhttp:'HTTP/2 · путь /hram, режим stream-one.'}
+  const desc={tuic:'TUIC v5 · TLS 1.3, UDP и ALPN h3. Агент RC.15 использует sing-box и отдельный локальный процесс Hysteria для учёта. Разрешите UDP в firewall.',hy2:'Hysteria2 · QUIC поверх UDP. Укажите DNS-имя сертификата и свободный UDP-порт. Нужен агент RC.14. Проверьте правила UDP в firewall.',trojan:'Trojan работает только с REALITY. Нужен агент RC.13.',vmess:'VMess AEAD с TLS и проверкой сертификата. Нужен агент RC.13.',tcp:'Стандартный TCP. Совместим с прежними агентами.',vision:'Vision поверх TCP · xtls-rprx-vision.',grpc:'HTTP/2 · сервис hram, режим gun.',xhttp:'HTTP/2 · путь /hram, режим stream-one.'}
   f.querySelector('#wire-help').textContent=desc[wire]+(forced||wire==='tcp'?'':' Нужен агент RC.11 или новее. Перед сменой обновите узел, затем обновите подписки в клиенте.')
  }
  f.elements.wire.onchange=help;help()

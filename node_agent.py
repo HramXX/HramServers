@@ -15,8 +15,9 @@ def validate_remote(payload):
         if str(uuid.UUID(u['id']))!=u['id'] or str(uuid.UUID(u['customer']))!=u['customer'] or type(u.get('expires')) is not int:raise ValueError('invalid credential')
     raw={k:payload[k] for k in ('port','enabled','users')}
     if 'wire' in payload:
-        if payload['wire'] not in ('vision','grpc','xhttp','trojan','vmess','hy2'):raise ValueError('Invalid profile')
-        if payload['wire']=='trojan' and not payload.get('reality') or payload['wire'] in ('vmess','hy2') and 'reality' in payload:raise ValueError('Invalid transport')
+        if payload['wire'] not in ('vision','grpc','xhttp','trojan','vmess','hy2','tuic'):raise ValueError('Invalid profile')
+        if payload['wire']=='trojan' and not payload.get('reality') or payload['wire'] in ('vmess','hy2','tuic') and 'reality' in payload:raise ValueError('Invalid transport')
+        if payload['wire']=='tuic' and any(not re.fullmatch('[A-Za-z0-9_-]{43}',u.get('password','')) for u in users):raise ValueError('Invalid TUIC account')
         raw['wire']=payload['wire']
     if 'reality' in payload:raw['reality']=payload['reality']
     if payload.get('revision')!=hashlib.sha256(json.dumps(raw,sort_keys=True).encode()).hexdigest():raise ValueError('revision mismatch')
@@ -54,7 +55,7 @@ class Client:
         self.runtime='unknown';self.version=''
         self.url=url.rstrip('/')+'/api/node/'+str(uuid.UUID(ident));self.token=token
     def request(self,path,data=None):
-        headers={'Authorization':'Bearer '+self.token,'X-Hram-Profiles':'1','X-Hram-Protocols':'1','X-Hram-Hysteria':'2'}
+        headers={'Authorization':'Bearer '+self.token,'X-Hram-Profiles':'1','X-Hram-Protocols':'1','X-Hram-Hysteria':'2','X-Hram-TUIC':'5'}
         raw=None
         if data is not None:headers['Content-Type']='application/json';raw=json.dumps(data).encode()
         with self.opener.open(urllib.request.Request(self.url+'/'+path,data=raw,headers=headers),timeout=10) as r:
@@ -149,7 +150,8 @@ def main():
     p=argparse.ArgumentParser(description='HramServers dedicated node agent')
     for name in ('panel','id','token-file','xray','state'):p.add_argument('--'+name,required=True)
     for name in ('cert','key','reality-file','ca','host','version'):p.add_argument('--'+name)
-    p.add_argument('--core',choices=['xray','hysteria'],default='xray')
+    p.add_argument('--meter');p.add_argument('--local-ca')
+    p.add_argument('--core',choices=['xray','hysteria','sing-box'],default='xray')
     p.add_argument('--port',type=int)
     p.add_argument('--check',action='store_true')
     a=p.parse_args()
@@ -160,7 +162,10 @@ def main():
     if a.core=='hysteria':
         from hysteria_agent import HysteriaRunner
         factory=HysteriaRunner
-    runner=factory(a.xray,a.cert,a.key,a.state)
+    if a.core=='sing-box':
+        from tuic_agent import TuicRunner
+        runner=TuicRunner(a.xray,a.cert,a.key,a.state,meter=a.meter,ca=a.local_ca)
+    else:runner=factory(a.xray,a.cert,a.key,a.state)
     if a.reality_file:runner.reality=json.loads(Path(a.reality_file).read_text())
     cached=None;last=0;rev='';error='';ready=False;verified=''
     try:
@@ -168,7 +173,7 @@ def main():
             try:
                 current=client.config()
                 try:
-                    if (current.get('wire')=='hy2')!=(a.core=='hysteria'):raise ValueError('Core mismatch')
+                    if {'hy2':'hysteria','tuic':'sing-box'}.get(current.get('wire'),'xray')!=a.core:raise ValueError('Core mismatch')
                     validate_local(current,a.host,a.port,runner.reality)
                 except (ValueError,KeyError):
                     cached=None;runner.stop()
@@ -196,9 +201,9 @@ def main():
                 runner.flush(client,rev,error)
                 if not ready and rev and not error:notify_ready();ready=True
             except Exception:
-                if a.core=='hysteria' and runner.fault:
+                if a.core!='xray' and runner.fault:
                     runner.stop();rev='';client.runtime='error'
-                    try:client.report('','Hysteria statistics unavailable')
+                    try:client.report('','Traffic statistics unavailable')
                     except Exception:pass
                 if not ready:raise SystemExit('Initial report failed')
             if not ready:raise SystemExit(error or 'No healthy configuration')

@@ -61,6 +61,9 @@ class Store:
             c.execute("BEGIN IMMEDIATE")
             billing.bind(c,lab_key,fresh)
             access.migrate(c)
+            c.execute('CREATE TABLE IF NOT EXISTS tuic_keys(customer TEXT PRIMARY KEY REFERENCES customers(id) ON DELETE CASCADE,identity TEXT UNIQUE NOT NULL,password TEXT UNIQUE NOT NULL)')
+            for row in c.execute('SELECT id FROM customers WHERE id NOT IN (SELECT customer FROM tuic_keys)').fetchall():
+                c.execute('INSERT INTO tuic_keys VALUES(?,?,?)',(row[0],uid(),token()))
             c.execute('CREATE TABLE IF NOT EXISTS hy_keys(customer TEXT PRIMARY KEY REFERENCES customers(id) ON DELETE CASCADE,credential TEXT UNIQUE NOT NULL)')
             for row in c.execute('SELECT id FROM customers WHERE id NOT IN (SELECT customer FROM hy_keys)').fetchall():
                 c.execute('INSERT INTO hy_keys VALUES(?,?)',(row[0],uid()))
@@ -125,16 +128,17 @@ class Store:
                 x['status']='paused' if not x['enabled'] else 'online' if x['heartbeat']>now()-90 and not x['error'] else 'error' if x['heartbeat']>now()-90 else 'offline'
             return dict(invoices=self.list(c,"SELECT * FROM invoices ORDER BY created DESC"),customers=customers,nodes=nodes,plans=self.list(c,'SELECT * FROM plans ORDER BY price'),ledger=self.list(c,'SELECT * FROM ledger ORDER BY created DESC'),audit=self.list(c,'SELECT * FROM audit ORDER BY id DESC LIMIT 200'),settings={x['key']:x['value'] for x in c.execute('SELECT * FROM settings')},time=now())
     def keys(self,c,key):
+        c.execute('INSERT INTO tuic_keys VALUES(?,?,?) ON CONFLICT(customer) DO UPDATE SET identity=excluded.identity,password=excluded.password',(key,uid(),token()))
         c.execute('INSERT INTO hy_keys VALUES(?,?) ON CONFLICT(customer) DO UPDATE SET credential=excluded.credential',(key,uid()))
         c.execute('INSERT OR REPLACE INTO protocol_keys VALUES(?,?,?)',(key,uid(),uid()))
     def profile(self,c,key,b):
         if 'wire' in b:
-            if b['wire'] not in ('tcp','vision','grpc','xhttp','trojan','vmess','hy2'):raise ValueError('Недопустимый профиль')
+            if b['wire'] not in ('tcp','vision','grpc','xhttp','trojan','vmess','hy2','tuic'):raise ValueError('Недопустимый профиль')
             c.execute('UPDATE nodes SET wire=? WHERE id=?',(b['wire'],key))
         if 'scope' in b:c.execute('UPDATE nodes SET scope=? WHERE id=?',(clean(b['scope'],64,False),key))
         wire=c.execute('SELECT wire FROM nodes WHERE id=?',(key,)).fetchone()[0]
         real=b.get('transport')=='reality' if 'transport' in b else bool(c.execute('SELECT 1 FROM reality WHERE node=?',(key,)).fetchone())
-        if (wire=='trojan' and not real) or (wire in ('vmess','hy2') and real):raise ValueError('Trojan требует REALITY, VMess и Hysteria2 требуют TLS')
+        if (wire=='trojan' and not real) or (wire in ('vmess','hy2','tuic') and real):raise ValueError('Trojan требует REALITY, VMess, Hysteria2 и TUIC требуют TLS')
         if 'transport' not in b:return
         mode=b['transport']
         if mode=='tls':c.execute('DELETE FROM reality WHERE node=?',(key,))
@@ -262,6 +266,10 @@ class Store:
                 elif n['wire']=='xhttp':opts.update(type='xhttp',path='/hram',mode='stream-one',alpn='h2')
                 query=urllib.parse.urlencode(opts)
                 targets.append(dict(id=n['id'],name=n['name'],host=n['host'],port=n['port'],wire=n['wire'],security=opts['security'],formats=[f for f in formats.FORMATS if formats.supports(f,n['wire'])]))
+                if n['wire']=='tuic':
+                    account=c.execute('SELECT identity,password FROM tuic_keys WHERE customer=?',(a['id'],)).fetchone()
+                    links.append(formats.share(n,account,opts))
+                    continue
                 if n['wire']=='hy2':
                     password=c.execute('SELECT credential FROM hy_keys WHERE customer=?',(a['id'],)).fetchone()[0]
                     links.append(formats.share(n,password,opts))
@@ -295,6 +303,11 @@ class Store:
             return self.configuration(c,n)
     def configuration(self,c,n):
         users=self.list(c,'SELECT credential AS id,id AS customer,expires FROM eligible WHERE expires>? AND (?="" OR team=?) ORDER BY credential',(now(),n["scope"],n["scope"])) if n['enabled'] else []
+        if users and n['wire']=='tuic':
+            keys={row['customer']:row for row in c.execute('SELECT * FROM tuic_keys')}
+            for u in users:
+                key=keys[u['customer']]
+                u.update(id=key['identity'],password=key['password'])
         if users and n['wire']=='hy2':
             keys=dict(c.execute('SELECT customer,credential FROM hy_keys'))
             for u in users:u['id']=keys[u['customer']]
@@ -386,6 +399,8 @@ class HTTP(http.server.BaseHTTPRequestHandler):
         if n and ((method=='GET' and n[2]=='config') or (method=='POST' and n[2]=='report')):
             t=self.headers.get('Authorization','').removeprefix('Bearer ')
             v=s.node_sync(n[1],t,self.body() if method=='POST' else None)
+            if v and n[2]=='config' and v.get('wire')=='tuic' and self.headers.get('X-Hram-TUIC')!='5':
+                return self.respond(403,{'error':'Нужен агент RC.15 с TUIC v5'})
             if v and n[2]=='config' and v.get('wire')=='hy2' and self.headers.get('X-Hram-Hysteria')!='2':
                 return self.respond(403,{'error':'Нужен агент RC.14 с Hysteria2'})
             if v and n[2]=='config' and v.get('wire') in ('trojan','vmess') and self.headers.get('X-Hram-Protocols')!='1':
