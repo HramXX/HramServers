@@ -61,6 +61,9 @@ class Store:
             c.execute("BEGIN IMMEDIATE")
             billing.bind(c,lab_key,fresh)
             access.migrate(c)
+            c.execute('CREATE TABLE IF NOT EXISTS protocol_keys(customer TEXT PRIMARY KEY REFERENCES customers(id) ON DELETE CASCADE,trojan TEXT UNIQUE NOT NULL,vmess TEXT UNIQUE NOT NULL)')
+            for row in c.execute('SELECT id FROM customers WHERE id NOT IN (SELECT customer FROM protocol_keys)').fetchall():
+                self.keys(c,row[0])
             for table,column,kind in [('customers','team',"TEXT DEFAULT ''"),('customers','quota','INTEGER DEFAULT 0'),('nodes','scope',"TEXT DEFAULT ''"),('nodes','wire',"TEXT DEFAULT 'tcp'")]:
                 if column not in [row[1] for row in c.execute(f"PRAGMA table_info({table})")]:
                     c.execute(f"ALTER TABLE {table} ADD COLUMN {column} {kind} NOT NULL")
@@ -118,11 +121,16 @@ class Store:
                 x['synced']=bool(x['heartbeat']>now()-90 and not x['error'] and x['revision']==x['expected'])
                 x['status']='paused' if not x['enabled'] else 'online' if x['heartbeat']>now()-90 and not x['error'] else 'error' if x['heartbeat']>now()-90 else 'offline'
             return dict(invoices=self.list(c,"SELECT * FROM invoices ORDER BY created DESC"),customers=customers,nodes=nodes,plans=self.list(c,'SELECT * FROM plans ORDER BY price'),ledger=self.list(c,'SELECT * FROM ledger ORDER BY created DESC'),audit=self.list(c,'SELECT * FROM audit ORDER BY id DESC LIMIT 200'),settings={x['key']:x['value'] for x in c.execute('SELECT * FROM settings')},time=now())
+    def keys(self,c,key):
+        c.execute('INSERT OR REPLACE INTO protocol_keys VALUES(?,?,?)',(key,uid(),uid()))
     def profile(self,c,key,b):
         if 'wire' in b:
-            if b['wire'] not in ('tcp','vision','grpc','xhttp'):raise ValueError('Недопустимый профиль VLESS')
+            if b['wire'] not in ('tcp','vision','grpc','xhttp','trojan','vmess'):raise ValueError('Недопустимый профиль')
             c.execute('UPDATE nodes SET wire=? WHERE id=?',(b['wire'],key))
         if 'scope' in b:c.execute('UPDATE nodes SET scope=? WHERE id=?',(clean(b['scope'],64,False),key))
+        wire=c.execute('SELECT wire FROM nodes WHERE id=?',(key,)).fetchone()[0]
+        real=b.get('transport')=='reality' if 'transport' in b else bool(c.execute('SELECT 1 FROM reality WHERE node=?',(key,)).fetchone())
+        if (wire=='trojan' and not real) or (wire=='vmess' and real):raise ValueError('Trojan требует REALITY, VMess требует TLS')
         if 'transport' not in b:return
         mode=b['transport']
         if mode=='tls':c.execute('DELETE FROM reality WHERE node=?',(key,))
@@ -150,6 +158,7 @@ class Store:
                 a=(clean(b.get('name')),clean(b.get('email',''),200,False),plan,integer(b.get('expires'),0,4102444800),flag(b.get('enabled')),clean(b.get('note',''),1000,False))
                 if ident:c.execute('UPDATE customers SET name=?,email=?,plan=?,expires=?,enabled=?,note=? WHERE id=?',(*a,key))
                 else:c.execute('INSERT INTO customers(id,name,email,plan,expires,enabled,secret,credential,note,created) VALUES(?,?,?,?,?,?,?,?,?,?)',(key,*a[:5],token(),uid(),a[5],now()))
+                if not ident:self.keys(c,key)
                 if not ident and b.get('sponsor'):
                     sponsor=clean(b['sponsor'])
                     if sponsor==key or not c.execute("SELECT id FROM customers WHERE id=?",(sponsor,)).fetchone():raise ValueError('Неизвестный код приглашения')
@@ -182,7 +191,7 @@ class Store:
                     days=integer(b.get('days'),1,3650)
                     c.execute('UPDATE customers SET expires=? WHERE id=?',(max(now(),a['expires'])+days*86400,ident))
                 elif action=='toggle':c.execute('UPDATE customers SET enabled=1-enabled WHERE id=?',(ident,))
-                elif action=='rotate':c.execute('UPDATE customers SET secret=?,credential=? WHERE id=?',(token(),uid(),ident))
+                elif action=='rotate':c.execute('UPDATE customers SET secret=?,credential=? WHERE id=?',(token(),uid(),ident));self.keys(c,ident)
                 elif action=='delete':c.execute('DELETE FROM customers WHERE id=?',(ident,))
                 else:raise ValueError('Неизвестная операция')
                 self.audit(c,{'renew':'Продление','toggle':'Статус доступа','rotate':'Ключи заменены','delete':'Клиент удалён'}[action],a['name']);return {}
@@ -238,6 +247,7 @@ class Store:
         with self.db() as c:
             a=c.execute('SELECT * FROM eligible WHERE secret=?',(secret,)).fetchone()
             if not a or not a['enabled'] or a['expires']<=now():return None
+            keys=c.execute('SELECT * FROM protocol_keys WHERE customer=?',(a['id'],)).fetchone()
             links=[];targets=[]
             for n in c.execute('SELECT * FROM nodes WHERE enabled=1 AND (scope="" OR scope=?) ORDER BY name',(a['team'],)):
                 opts=dict(encryption='none',security='tls',sni=n['host'],type='tcp')
@@ -247,7 +257,10 @@ class Store:
                 elif n['wire']=='grpc':opts.update(type='grpc',serviceName='hram',mode='gun',alpn='h2')
                 elif n['wire']=='xhttp':opts.update(type='xhttp',path='/hram',mode='stream-one',alpn='h2')
                 query=urllib.parse.urlencode(opts)
-                targets.append(dict(id=n['id'],formats=[f for f in formats.FORMATS if formats.supports(f,n['wire'])]))
+                targets.append(dict(id=n['id'],name=n['name'],host=n['host'],port=n['port'],wire=n['wire'],security=opts['security'],formats=[f for f in formats.FORMATS if formats.supports(f,n['wire'])]))
+                if n['wire'] in ('trojan','vmess'):
+                    links.append(formats.share(n,keys[n['wire']],opts))
+                    continue
                 links.append(f"vless://{a['credential']}@{n['host']}:{n['port']}?{query}#{urllib.parse.quote(n['name'])}")
             used=c.execute("SELECT COALESCE(SUM(up+down),0) FROM traffic WHERE customer=?",(a['id'],)).fetchone()[0]
             return dict(name=a['name'],expires=a['expires'],links=links,targets=targets,quota=a['quota'],used=used,invite=a['id'])
@@ -274,6 +287,9 @@ class Store:
             return self.configuration(c,n)
     def configuration(self,c,n):
         users=self.list(c,'SELECT credential AS id,id AS customer,expires FROM eligible WHERE expires>? AND (?="" OR team=?) ORDER BY credential',(now(),n["scope"],n["scope"])) if n['enabled'] else []
+        if users and n['wire'] in ('trojan','vmess'):
+            credentials={row['customer']:row[n['wire']] for row in c.execute('SELECT * FROM protocol_keys')}
+            for u in users:u['id']=credentials[u['customer']]
         config=dict(port=n['port'],enabled=bool(n['enabled']),users=users)
         profile=c.execute("SELECT sni,pub,sid FROM reality WHERE node=?",(n['id'],)).fetchone()
         if profile:config['reality']=dict(profile)
@@ -359,6 +375,8 @@ class HTTP(http.server.BaseHTTPRequestHandler):
         if n and ((method=='GET' and n[2]=='config') or (method=='POST' and n[2]=='report')):
             t=self.headers.get('Authorization','').removeprefix('Bearer ')
             v=s.node_sync(n[1],t,self.body() if method=='POST' else None)
+            if v and n[2]=='config' and v.get('wire') in ('trojan','vmess') and self.headers.get('X-Hram-Protocols')!='1':
+                return self.respond(403,{'error':'Обновите агент узла до RC.13 или новее'})
             if v and n[2]=='config' and 'wire' in v and self.headers.get('X-Hram-Profiles')!='1':
                 return self.respond(403,{'error':'Обновите агент узла до RC.11 или новее'})
             return self.respond(200,v) if v is not None else self.respond(401,{'error':'Узел не авторизован'})

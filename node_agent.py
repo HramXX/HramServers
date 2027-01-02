@@ -15,7 +15,8 @@ def validate_remote(payload):
         if str(uuid.UUID(u['id']))!=u['id'] or str(uuid.UUID(u['customer']))!=u['customer'] or type(u.get('expires')) is not int:raise ValueError('invalid credential')
     raw={k:payload[k] for k in ('port','enabled','users')}
     if 'wire' in payload:
-        if payload['wire'] not in ('vision','grpc','xhttp'):raise ValueError('Invalid VLESS profile')
+        if payload['wire'] not in ('vision','grpc','xhttp','trojan','vmess'):raise ValueError('Invalid profile')
+        if payload['wire']=='trojan' and not payload.get('reality') or payload['wire']=='vmess' and 'reality' in payload:raise ValueError('Invalid transport')
         raw['wire']=payload['wire']
     if 'reality' in payload:raw['reality']=payload['reality']
     if payload.get('revision')!=hashlib.sha256(json.dumps(raw,sort_keys=True).encode()).hexdigest():raise ValueError('revision mismatch')
@@ -23,11 +24,16 @@ def validate_remote(payload):
 def render_config(p,cert,key,stamp,listen='0.0.0.0'):
     live=[{'id':u['id'],'email':u['customer'],'level':0} for u in p['users'] if u['expires']>stamp] if p['enabled'] else []
     wire=p.get('wire','tcp')
-    if wire not in ('tcp','vision','grpc','xhttp'):raise ValueError('Invalid VLESS profile')
+    if wire not in ('tcp','vision','grpc','xhttp','trojan','vmess'):raise ValueError('Invalid profile')
     if wire=='vision':
         for user in live:user['flow']='xtls-rprx-vision'
     cfg={'log':{'loglevel':'warning'},'inbounds':[{'tag':'hram-vless','listen':listen,'port':p['port'],'protocol':'vless','settings':{'users':live,'decryption':'none'},'streamSettings':{'network':'raw','security':'tls','tlsSettings':{'minVersion':'1.2','certificates':[{'certificateFile':str(cert),'keyFile':str(key)}]}}}],'outbounds':[{'tag':'direct','protocol':'freedom'}]}
     stream=cfg['inbounds'][0]['streamSettings']
+    if wire in ('vmess','trojan'):
+        if (wire=='trojan')!=bool(p.get('reality')):raise ValueError('Invalid transport')
+        if wire=='trojan':
+            for user in live:user['password']=user.pop('id')
+        cfg['inbounds'][0].update(tag='hram-'+wire,protocol=wire,settings=dict(users=live))
     if wire in ('grpc','xhttp'):
         stream['network']=wire
         stream['tlsSettings']['alpn']=['h2']
@@ -48,7 +54,7 @@ class Client:
         self.runtime='unknown';self.version=''
         self.url=url.rstrip('/')+'/api/node/'+str(uuid.UUID(ident));self.token=token
     def request(self,path,data=None):
-        headers={'Authorization':'Bearer '+self.token,'X-Hram-Profiles':'1'}
+        headers={'Authorization':'Bearer '+self.token,'X-Hram-Profiles':'1','X-Hram-Protocols':'1'}
         raw=None
         if data is not None:headers['Content-Type']='application/json';raw=json.dumps(data).encode()
         with self.opener.open(urllib.request.Request(self.url+'/'+path,data=raw,headers=headers),timeout=10) as r:

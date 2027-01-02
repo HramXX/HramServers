@@ -14,7 +14,7 @@ function layout(data){
  const field=(title,select)=>{const label=el('label','stack',title);label.append(select);return label};
  const choices=el('div','format-grid');
  choices.append(field('Приложение или ядро',formats),field('Сервер',target));
- const list=[['','VLESS · Base64'],['xray','Xray · JSON'],['sing-box','sing-box · JSON'],['mihomo','mihomo · Clash Meta YAML']];
+ const list=[['','Ссылки · Base64'],['xray','Xray · JSON'],['sing-box','sing-box · JSON'],['mihomo','mihomo · Clash Meta YAML']];
  for(const [key,title] of list){
    const o=new Option(title,key);o.disabled=!!key&&!data.targets.some(n=>n.formats.includes(key));if(o.disabled)o.text+=' · нет совместимых узлов';formats.add(o)
  }
@@ -25,7 +25,7 @@ function layout(data){
      const info=data.targets[i];
      card.hidden=!!key&&(!info.formats.includes(key)||!!node&&node!==info.id);
    });
-   const messages={'':'Вставьте ссылку в клиент с поддержкой VLESS или отсканируйте QR.',
+   const messages={'':'Вставьте ссылку в клиент с поддержкой выбранных протоколов или отсканируйте QR.',
      'xray':'Xray использует первый сервер по умолчанию. Для другого выберите его в списке.',
      'sing-box':'Включён выбор сервера через selector. XHTTP недоступен в sing-box 1.14.13.',
      'mihomo':'Выбор сервера в группе HramServers. Для ядра mihomo 1.19.36.'};
@@ -44,7 +44,7 @@ function layout(data){
    const key=formats.value;
    const allowed=data.targets.map((n,i)=>({...n,i})).filter(n=>!key||n.formats.includes(key));
    target.replaceChildren(new Option('Все доступные · '+allowed.length,''));
-   for(const n of allowed)target.add(new Option(decodeURIComponent(new URL(data.links[n.i]).hash.slice(1)),n.id));
+   for(const n of allowed)target.add(new Option(n.name,n.id));
    target.disabled=!key;
    update()
  }
@@ -56,7 +56,13 @@ function layout(data){
  panel.append(el('p','muted','Трафик · '+mib(data.used)+(data.quota?' из '+mib(data.quota):' без лимита')),el('h2','','Код приглашения'),el('div','token',data.invite))
  const nodes=el('section','block stack');nodes.append(el('h2','','Точки подключения'));
  if(!data.links.length)nodes.append(el('p','muted','Серверов пока нет.'));
- for (const link of data.links){const u=new URL(link);const mode=u.searchParams.get('flow')==='xtls-rprx-vision'?'Vision':({grpc:'gRPC',xhttp:'XHTTP'})[u.searchParams.get('type')]||'TCP';const card=el('article','portal-node');card.append(el('strong','',decodeURIComponent(u.hash.slice(1))),el('p','muted',u.hostname+':'+u.port+' · VLESS / '+mode+' / '+u.searchParams.get('security').toUpperCase()),el('div','token',link),button('Копировать VLESS',link));nodes.append(card)}
+ data.links.forEach((link,i)=>{
+   const n=data.targets[i],proto={trojan:'Trojan',vmess:'VMess'}[n.wire]||'VLESS';
+   const mode={vision:'Vision',grpc:'gRPC',xhttp:'XHTTP'}[n.wire]||'TCP';
+   const card=el('article','portal-node');
+   card.append(el('strong','',n.name),el('p','muted',n.host+':'+n.port+' · '+proto+' / '+mode+' / '+n.security.toUpperCase()),el('div','token',link),button('Копировать '+proto,link));
+   nodes.append(card)
+ })
  if(data.links.length)selectFormat();
  container.replaceChildren(container.querySelector('header'),panel,nodes);
 }

@@ -1,11 +1,61 @@
-"""Render only entitled VLESS endpoints. No local files, DNS rules or remote providers."""
-from urllib.parse import urlsplit,parse_qsl,unquote
+"""Render only entitled endpoints. No local files, DNS rules or remote providers."""
+import base64,json
+from urllib.parse import urlsplit,parse_qsl,unquote,urlencode,quote
 
 FORMATS=('xray','sing-box','mihomo')
 def supports(fmt,wire):
-    return fmt in FORMATS and wire in ('tcp','vision','grpc','xhttp') and not (fmt=='sing-box' and wire=='xhttp')
+    return fmt in FORMATS and wire in ('tcp','vision','grpc','xhttp','trojan','vmess') and not (fmt=='sing-box' and wire=='xhttp')
+
+def share(node,credential,opts):
+    if node['wire']=='trojan' and opts['security']=='reality':
+        query=urlencode({k:v for k,v in opts.items() if k!='encryption'})
+        return f"trojan://{credential}@{node['host']}:{node['port']}?{query}#{quote(node['name'],safe='')}"
+    if node['wire']!='vmess' or opts['security']!='tls':raise ValueError('Invalid transport')
+    obj=dict(v='2',ps=node['name'],add=node['host'],port=str(node['port']),id=credential,aid='0',scy='aes-128-gcm',
+             net='tcp',type='none',host='',path='',tls='tls',sni=opts['sni'])
+    return 'vmess://'+base64.b64encode(json.dumps(obj,ensure_ascii=False,separators=(',',':')).encode()).decode()
+
+def protocol_item(fmt,link,index):
+    vm=link.startswith('vmess://')
+    if vm:
+        x=json.loads(base64.b64decode(link[8:],validate=True))
+        name,host,port,key,sni=x['ps'],x['add'],int(x['port']),x['id'],x['sni']
+        if (x['tls'],x['net'],x['aid'])!=('tls','tcp','0'):raise ValueError('Invalid VMess profile')
+    else:
+        u=urlsplit(link)
+        q=dict(parse_qsl(u.query,strict_parsing=True))
+        if (q['security'],q['type'])!=('reality','tcp'):raise ValueError('Invalid Trojan profile')
+        name,host,port,key,sni=unquote(u.fragment),u.hostname,u.port,u.username,q['sni']
+    label=f'HS {index} · {name}'
+    protocol='vmess' if vm else 'trojan'
+    if fmt=='xray':
+        settings=dict(address=host,port=port)
+        stream=dict(network='raw')
+        if vm:
+            settings.update(id=key,security='aes-128-gcm')
+            stream.update(security='tls',tlsSettings=dict(serverName=sni))
+        else:
+            settings.update(password=key)
+            stream.update(security='reality',realitySettings=dict(serverName=sni,password=q['pbk'],shortId=q['sid'],fingerprint='chrome'))
+        return dict(protocol=protocol,tag=label,settings=settings,streamSettings=stream)
+    if fmt=='sing-box':
+        tls=dict(enabled=True,server_name=sni)
+        item=dict(type=protocol,tag=label,server=host,server_port=port,tls=tls)
+        if vm:item.update(uuid=key,security='aes-128-gcm',alter_id=0)
+        else:
+            item.update(password=key)
+            tls.update(utls=dict(enabled=True,fingerprint='chrome'),reality=dict(enabled=True,public_key=q['pbk'],short_id=q['sid']))
+        return item
+    item=dict(type=protocol,name=label,server=host,port=port,network='tcp')
+    if vm:item.update(uuid=key,cipher='aes-128-gcm',alterId=0,tls=True,servername=sni)
+    else:
+        item.update(password=key,sni=sni)
+        item['client-fingerprint']='chrome'
+        item['reality-opts']={'public-key':q['pbk'],'short-id':q['sid'],'support-x25519mlkem768':True}
+    return item
 
 def outbound(fmt,link,index):
+    if link.startswith(('trojan://','vmess://')):return protocol_item(fmt,link,index)
     u=urlsplit(link)
     q=dict(parse_qsl(u.query,strict_parsing=True))
     net=q['type']

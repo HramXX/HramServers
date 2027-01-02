@@ -7,6 +7,8 @@ def set_profile(db,node,*args):
     store=server.Store(db)
     with store.db() as c:
         if not c.execute('SELECT id FROM nodes WHERE id=?',(node,)).fetchone():raise ValueError('Missing node')
+        wire=c.execute('SELECT wire FROM nodes WHERE id=?',(node,)).fetchone()[0]
+        if wire=='trojan' and args==('tls',) or wire=='vmess' and args!=('tls',):raise ValueError('Incompatible transport')
         if args==('tls',):c.execute('DELETE FROM reality WHERE node=?',(node,))
         else:
             sni,pub,sid=args

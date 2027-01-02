@@ -50,7 +50,12 @@ def main():
             cfg['outbounds'][0]['settings']={'firewall':[{'action':'allow','network':'tcp','ip':['127.0.0.1/32'],'port':str(origin.server_port)},{'action':'block'}]}
             return cfg
         node_agent.render_config=local_render
-        n=s.change('nodes',None,dict(name='QA',region='loopback',host='localhost.localdomain',port=vpnport,wire=wire,enabled=True))
+        extra={}
+        if wire=='trojan':
+            assert '--reality' in sys.argv
+            private,pub=[line.split(':',1)[1].strip() for line in subprocess.check_output([binary,'x25519'],text=True).splitlines()[:2]]
+            extra=dict(transport='reality',sni='local.example',pub=pub,sid='1234567812345678')
+        n=s.change('nodes',None,dict(name='QA',region='loopback',host='localhost.localdomain',port=vpnport,wire=wire,enabled=True,**extra))
         c=s.change('customers',None,dict(name='QA',email='',plan=None,expires=server.now()+1000,enabled=True,note=''))
         srv=server.serve(s,0)
         ctx=ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER);ctx.set_alpn_protocols(['h2','http/1.1']) if '--reality' in sys.argv else None;ctx.load_cert_chain(cert,key);srv.socket=ctx.wrap_socket(srv.socket,server_side=True)
@@ -104,11 +109,16 @@ def main():
                 from urllib.parse import urlsplit,parse_qsl
                 with s.db() as db:secret=db.execute('SELECT secret FROM customers WHERE id=?',(c['id'],)).fetchone()[0]
                 with urllib.request.urlopen(srv.origin+'/s/'+secret,timeout=6) as response:
-                    link=urlsplit(base64.b64decode(response.read()).decode().strip())
+                    uri=base64.b64decode(response.read()).decode().strip()
+                    if wire=='vmess':
+                        x=json.loads(base64.b64decode(uri[8:]))
+                        assert x['tls']=='tls' and x['aid']=='0' and x['net']=='tcp'
+                        uri=f"vmess://{x['id']}@{x['add']}:{x['port']}?security=tls&sni={x['sni']}&type=tcp"
+                    link=urlsplit(uri)
                 q=dict(parse_qsl(link.query,strict_parsing=True))
-                assert link.scheme=='vless' and link.hostname=='localhost.localdomain' and link.port==vpnport
+                assert link.scheme==(wire if wire in ('trojan','vmess') else 'vless') and link.hostname=='localhost.localdomain' and link.port==vpnport
                 network=q['type']
-                assert network==('tcp' if wire=='vision' else wire)
+                assert network==('tcp' if wire in ('vision','vmess','trojan') else wire)
                 stream=dict(network='raw' if network=='tcp' else network,security=q['security'])
                 if q['security']=='reality':
                     stream['realitySettings']=dict(serverName=q['sni'],password=q['pbk'],shortId=q['sid'],fingerprint=q['fp'])
@@ -119,12 +129,15 @@ def main():
                     stream['tlsSettings']=tls
                 if network=='grpc':stream['grpcSettings']=dict(serviceName=q['serviceName'],multiMode=q['mode']=='multi')
                 if network=='xhttp':stream['xhttpSettings']=dict(path=q['path'],mode=q['mode'])
-                settings=dict(address='127.0.0.1',port=link.port,id=link.username,encryption=q['encryption'])
+                settings=dict(address='127.0.0.1',port=link.port)
+                if wire=='trojan':settings.update(password=link.username)
+                elif wire=='vmess':settings.update(id=link.username,security=x['scy'])
+                else:settings.update(id=link.username,encryption=q['encryption'])
                 if wire=='vision':
                     assert q['flow']=='xtls-rprx-vision'
                     settings['flow']=q['flow']
                 clientcfg={'log':{'loglevel':'debug'},'inbounds':[{'port':socksport,'listen':'127.0.0.1','protocol':'socks','settings':{'auth':'noauth'}}],
-                    'outbounds':[dict(protocol='vless',settings=settings,streamSettings=stream)]}
+                    'outbounds':[dict(protocol=link.scheme,settings=settings,streamSettings=stream)]}
                 cp=d/'client.json';cp.write_text(json.dumps(clientcfg))
                 r=subprocess.run([binary,'run','-test','-config',str(cp)],capture_output=True,timeout=20)
                 if r.returncode:raise RuntimeError('client config rejected')
@@ -132,7 +145,7 @@ def main():
                 time.sleep(.9)
                 return proc
             client=connect()
-            fetch_socks(socksport,origin.server_port);print('PASS: authenticated VLESS',prefix);time.sleep(.4);runner.flush(agent,p['revision'],'');usage=s.report()['customers'][0];assert usage['up']>0 and usage['down']>0,usage;runner.flush(agent,p['revision'],'');repeat=s.report()['customers'][0];assert (repeat['up'],repeat['down'])==(usage['up'],usage['down']);print('PASS: real Xray traffic counters, repeated snapshot not double-counted',usage['up'],usage['down'])
+            fetch_socks(socksport,origin.server_port);print('PASS: authenticated tunnel',prefix);time.sleep(.4);runner.flush(agent,p['revision'],'');usage=s.report()['customers'][0];assert usage['up']>0 and usage['down']>0,usage;runner.flush(agent,p['revision'],'');repeat=s.report()['customers'][0];assert (repeat['up'],repeat['down'])==(usage['up'],usage['down']);print('PASS: real Xray traffic counters, repeated snapshot not double-counted',usage['up'],usage['down'])
             with s.db() as db:db.execute('UPDATE customers SET quota=? WHERE id=?',(sum([usage['up'],usage['down']]),c['id']))
             p=agent.config();assert not p['users'];runner.apply(p)
             try:fetch_socks(socksport,origin.server_port)

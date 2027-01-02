@@ -9,8 +9,9 @@
 | Установка и CLI | systemd, локальная панель, мастер, hramctl status/check/update, восстановление при сбое | Сценарий через pipe проверен на Ubuntu в RC.8 с временной подписью. Официальный выпуск, автоматический HTTPS и единый CLI диагностики остаются открытыми |
 | Узлы | Токен, ротация, HTTPS, локальный и удалённый сценарии, проверка бинарника, отчёт и ревизии | RC.10 содержит подписанный комплект и автоматическое получение Xray с пинами. RC.10 — systemd на одном VPS проверен; нужен второй хост |
 | Xray | VLESS TCP, Vision, XHTTP stream-one, gRPC gun, каждый с TLS и REALITY | RC.11 · Xray 26.12.31 на Windows и Ubuntu, 8/8 профилей loopback. Два хоста и прямой импорт остаются открытыми |
-| Другие протоколы | Дополнительные профили пока отсутствуют | Не проверены VLESS PQ, Trojan REALITY, Hysteria2, TUIC v5, AnyTLS, TrustTunnel, ShadowQUIC, Mieru, Shadowsocks-2022, Sudoku, Snell и VMess. Каждый требует отдельной проверки квот и отзыва |
-| Приложения | RC.12 · VLESS, QR, Xray JSON, sing-box JSON без XHTTP, mihomo YAML | Windows и Ubuntu loopback 22/22 сочетания. Отдельно нужны два хоста и прямой импорт в Happ, v2RayTun, Hiddify, Karing и графические Clash-клиенты |
+| Trojan и VMess | RC.13 · Trojan REALITY и VMess TLS, TCP | Xray, sing-box и mihomo на Windows и Ubuntu, два протокола × 9 проверок жизненного цикла. Внешние приложения отдельно |
+| Другие протоколы | Дополнительные профили пока отсутствуют | Не проверены VLESS PQ, Hysteria2, TUIC v5, AnyTLS, TrustTunnel, ShadowQUIC, Mieru, Shadowsocks-2022, Sudoku и Snell. Каждый требует отдельной проверки квот и отзыва |
+| Приложения | RC.12 · VLESS, QR, Xray JSON, sing-box JSON без XHTTP, mihomo YAML | RC.13: Windows и Ubuntu loopback 28/28 сочетаний. Отдельно нужны два хоста и прямой импорт в Happ, v2RayTun, Hiddify, Karing и графические Clash-клиенты |
 | Маршрутизация | Назначение узлов по группам | Правила выхода, WARP, каскады и диагностика маршрутов пока отсутствуют |
 | Учёт | Срок, трафик, квоты и защита от двойного учёта | Локальные проверки. Требуют разработки привязка устройств и расчётные периоды |
 | Биллинг | Ручной журнал и локальный подписанный симулятор | Реальные списания, возвраты, промокоды, Stars, клиентский бот и Mini App не подтверждены и не предлагаются |

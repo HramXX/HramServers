@@ -38,7 +38,7 @@ def main():
         print(wire,mode,'PASS' if ok else 'FAIL',len(lines),'checks',flush=True)
         return ok
     with concurrent.futures.ThreadPoolExecutor(args.jobs) as pool:
-        results=list(pool.map(run,[(w,t) for w in ('vision','grpc','xhttp','tcp') for t in ('tls','reality')]))
+        results=list(pool.map(run,[(w,t) for w in ('vision','grpc','xhttp','tcp') for t in ('tls','reality')]+[('trojan','reality'),('vmess','tls')]))
     if not all(results):raise SystemExit('Loopback failure. Repeat the failed case using xray_loopback.py')
 
 if __name__=='__main__':main()

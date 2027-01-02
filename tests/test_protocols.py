@@ -1,0 +1,48 @@
+import sys,json,base64,secrets,unittest,urllib.parse
+from pathlib import Path
+sys.path.insert(0,str(Path(__file__).parent))
+import test_integration as base
+import server,node_agent,profile_node,client_formats
+
+class Protocols(unittest.TestCase):
+    setUp=base.Integration.setUp
+    tearDown=base.Integration.tearDown
+    req=base.Integration.req
+    def test_protocols(self):
+        s=self.store
+        uid=s.change('customers',None,dict(name='QA',enabled=True,expires=server.now()+5000))['id']
+        def secret():
+            with s.db() as c:return c.execute('select secret from customers').fetchone()[0]
+        nodes={}
+        for i,w in enumerate(('tcp','trojan','vmess')):
+            args=dict(name=w,host=w+'.example',region='Lab',port=443,enabled=True,wire=w)
+            if w=='trojan':args.update(transport='reality',sni='target.example',pub=secrets.token_urlsafe(32),sid=secrets.token_hex(8))
+            n=nodes[w]=s.change('nodes',None,args)
+            if i:
+                path='/api/node/'+n['id']+'/config'
+                h={'Authorization':'Bearer '+n['token'],'X-Hram-Profiles':'1'}
+                self.req(path,headers=h,expect=403)
+                h['X-Hram-Protocols']='1'
+                cfg=node_agent.validate_remote(self.req(path,headers=h))
+                self.assertEqual(cfg['wire'],w)
+                with self.assertRaises(ValueError):s.change('nodes',n['id'],dict(args,transport='tls' if w=='trojan' else 'reality',sni='target.example',pub=secrets.token_urlsafe(32),sid=secrets.token_hex(8)))
+        with self.assertRaises(ValueError):profile_node.set_profile(s.path,nodes['trojan']['id'],'tls')
+        def check():
+            data=s.subscription(secret())
+            ids=set()
+            for link,(w,n) in zip(data['links'],nodes.items(),strict=True):
+                v=s.node_sync(n['id'],n['token'])['users'][0]['id']
+                self.assertEqual(v,json.loads(base64.b64decode(link[8:]))['id'] if w=='vmess' else urllib.parse.urlsplit(link).username)
+                for fmt in client_formats.FORMATS:
+                    cfg=client_formats.generate(data,fmt,n['id'])
+                    self.assertEqual(json.dumps(cfg).count(v),1)
+                ids.add(v)
+            self.assertEqual(len(ids),3)
+            return ids
+        old=check()
+        s=server.Store(s.path)
+        self.assertEqual(check(),old)
+        previous=secret()
+        s.action('customers',uid,'rotate',{})
+        self.assertIsNone(s.subscription(previous))
+        self.assertFalse(old & check())
