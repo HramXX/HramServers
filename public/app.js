@@ -121,11 +121,11 @@ function billRows(){
 }
 function orderRows(){
  return table(['Клиент','Тариф','Сумма','Дата','Статус'],sorted('orders',S.orders||[],x=>[x.customer_name,x.title,x.id,x.amount/100]).map(x=>[
- '<strong>'+esc(x.customer_name)+'</strong><small class="bill-id">'+esc(x.id)+'</small>',esc(x.title),money(x.amount),time(x.created),orderLabels[x.state]||esc(x.state)]))
+ '<strong>'+esc(x.customer_name)+'</strong><small class="bill-id">'+esc(x.id)+'</small>',esc(x.title),money(x.amount)+(x.discount?'<small>Скидка '+money(x.discount)+'</small>':''),time(x.created),orderLabels[x.state]||esc(x.state)]))
 }
 function bills(){
  const sort={amount:'Сумма',created:'Дата'}
- return (S.orders?block('Счета кабинета','Последние 200 · тестовый режим',controls('orders',{customer_name:'Клиент',...sort},orderLabels,'Поиск по счетам кабинета')+'<div id="list-orders">'+orderRows()+'</div>'):'')+
+ return promotions()+(S.orders?block('Счета кабинета','Последние 200 · тестовый режим',controls('orders',{customer_name:'Клиент',...sort},orderLabels,'Поиск по счетам кабинета')+'<div id="list-orders">'+orderRows()+'</div>'):'')+
  block('Тестовые счета','Ручная симуляция без списания и продления',controls('manual',{name:'Клиент',...sort},invoiceLabels,'Поиск по ручным счетам')+'<div id="list-manual">'+billRows()+'</div>',button('Создать счёт','invoice'))
 }
 function changeList(ev){
@@ -523,3 +523,36 @@ function trafficDialog(){
  refresh()
 }
 document.addEventListener('click',e=>{if(e.target.closest('#traffic-open'))trafficDialog()})
+
+function promotions(){
+ if(!S.promotions)return ''
+ const rows=S.promotions.map(p=>{
+  const expired=p.expires<=S.time
+  const action=(op,label)=>'<button class="btn" type="button" data-promo="'+op+'" data-id="'+p.id+'">'+label+'</button>'
+  return ['<strong>'+(p.kind==='fixed'?money(p.value):p.value+'%')+'</strong><small>'+esc(p.id.slice(0,8))+'</small>',p.plan?esc(S.plans.find(a=>a.id===p.plan)?.name||'Тариф удалён'):'Все тарифы',
+   p.used+' из '+p.total+'<small>В резерве '+p.reserved+' · На клиента '+p.personal+'</small>',
+   (expired?'Истёк':p.active?'Активен':'Остановлен')+'<small>'+new Date(p.expires*1000).toLocaleString('ru-RU')+'</small>',
+   expired?'—':'<div class="actions">'+action(p.active?'stop':'start',p.active?'Остановить':'Включить')+action('rotate','Заменить код')+'</div>']
+ })
+ return block('Промокоды','Только тестовый стенд · срок по местному времени',rows.length?table(['Скидка / ID','Тариф','Оплачено','Действует до','Управление'],rows):empty('Промокодов пока нет'),'<button type="button" class="btn" data-promo="create">Создать промокод</button>')
+}
+document.addEventListener('click',e=>{
+ const el=e.target.closest('[data-promo]')
+ if(!el)return
+ const op=el.dataset.promo,create=op==='create'
+ const title={create:'Создать промокод',stop:'Остановить промокод',start:'Включить промокод',rotate:'Заменить код'}[op]
+ const number=(label,name,value,max)=>'<label class="field">'+label+'<input required type="number" min="1" step="1" max="'+max+'" name="'+name+'" value="'+value+'"></label>'
+ const controls=create?'<div class="form-grid"><label class="field">Скидка<select name="kind"><option value="percent">Проценты</option><option value="fixed">Копейки</option></select></label>'+number('Размер скидки','value',10,99)+'<label class="field">Тариф<select name="plan"><option value="">Все тарифы</option>'+S.plans.map(p=>'<option value="'+p.id+'">'+esc(p.name)+'</option>').join('')+'</select></label>'+number('Срок, дней','days',30,365)+number('Общий лимит','total',10,1000000)+number('На клиента','personal',1,1000000)+'</div><p class="hint">1–99% или целые копейки. Скидка и итог не меньше копейки. Код показывается один раз.</p>':'<p>ID '+esc(el.dataset.id.slice(0,8))+' · '+(op==='rotate'?'Старый код перестанет действовать. Лимиты сохранятся.':'Изменение коснётся новых заказов.')+'</p>'
+ showWindow(title,controls+'<p class="hint">Открытые счета сохраняют цену и занимают лимит до оплаты, отмены или истечения.</p>',async f=>{
+  const b=create?Object.fromEntries(new FormData(f)):{id:el.dataset.id}
+  if(create)for(const k of ['value','days','total','personal'])b[k]=Number(b[k])
+  const r=await api('/api/billing',{...b,op:'promo-'+op})
+  if(r.code){showWindow('Промокод · '+r.id.slice(0,8),'<p>Сохраните код сейчас. После закрытия он больше не показывается.</p><pre class="token" id="promo-secret">'+esc(r.code)+'</pre>'+button('Копировать','copy-secret','primary','copy'));secretValue=r.code}
+  else dlg.close()
+  await load()
+ },create?'Создать':'Подтвердить')
+ if(create){
+  const form=wc.querySelector('form')
+  form.elements.kind.onchange=()=>{form.elements.value.max=form.elements.kind.value==='fixed'?1000000000:99}
+ }
+})

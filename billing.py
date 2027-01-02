@@ -17,6 +17,15 @@ CREATE TABLE IF NOT EXISTS orders(id TEXT PRIMARY KEY,customer TEXT NOT NULL,cus
   payment TEXT UNIQUE,paid INTEGER,until_ts INTEGER);
 CREATE UNIQUE INDEX IF NOT EXISTS one_order ON orders(customer) WHERE state='pending';
 CREATE INDEX IF NOT EXISTS own_orders ON orders(customer,created);
+CREATE TABLE IF NOT EXISTS promotions(
+ id TEXT PRIMARY KEY,hash TEXT NOT NULL UNIQUE,kind TEXT NOT NULL,value INTEGER NOT NULL,
+ expires INTEGER NOT NULL,total INTEGER NOT NULL,personal INTEGER NOT NULL,plan TEXT NOT NULL,active INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS discounts(
+ invoice TEXT PRIMARY KEY REFERENCES orders(id),promo TEXT NOT NULL REFERENCES promotions(id),
+ original INTEGER NOT NULL,discount INTEGER NOT NULL CHECK(discount>0 AND discount<original));
+CREATE INDEX IF NOT EXISTS promo_usage ON discounts(promo,invoice);
+CREATE TRIGGER IF NOT EXISTS fixed_discount BEFORE UPDATE ON discounts BEGIN SELECT RAISE(ABORT,'Fixed discount'); END;
+CREATE TRIGGER IF NOT EXISTS keep_discount BEFORE DELETE ON discounts BEGIN SELECT RAISE(ABORT,'Fixed discount'); END;
 CREATE TABLE IF NOT EXISTS payment_events(id TEXT PRIMARY KEY,order_id TEXT NOT NULL,received INTEGER NOT NULL,body_hash TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS inbox(customer TEXT NOT NULL REFERENCES cabinet(customer) ON DELETE CASCADE,
   topic TEXT,kind TEXT,created INTEGER,PRIMARY KEY(customer,topic));
@@ -46,7 +55,7 @@ BEGIN DELETE FROM cabinet WHERE customer=OLD.id; END;
 CREATE TRIGGER IF NOT EXISTS account_removed BEFORE DELETE ON customers
 BEGIN UPDATE orders SET state='invalidated' WHERE customer=OLD.id AND state='pending'; END;
 """
-FIELDS='id,plan,title,days,amount,currency,created,deadline,state,paid,until_ts'
+FIELDS="COALESCE((SELECT discount FROM discounts WHERE invoice=orders.id),0) AS discount,"+'id,plan,title,days,amount,currency,created,deadline,state,paid,until_ts'
 class Fault(Exception):
     def __init__(self,status,text):self.status=status;self.text=text
 def check(valid,status=400,text='Проверьте данные'):
@@ -93,9 +102,62 @@ def tick(store):
             kind='expired' if row['expires']<=now() else 'soon'
             notify(c,row['id'],kind+str(row['expires']),kind)
 
+def available(c,ident):
+    return c.execute('SELECT * FROM promotions WHERE id=? AND active=1 AND expires>?',(ident,now())).fetchone()
+
+def promo_admin(s,c,b):
+    check(options(c,s.lab_key)['lab'],403)
+    op=b['op']
+    code=secrets.token_hex(12).upper()
+    if op=='promo-create':
+        check(set(b)=={'op','kind','value','days','total','personal','plan'})
+        check(b['kind'] in ('percent','fixed'))
+        for field,maximum in [('value',99 if b['kind']=='percent' else 10**9),('days',365),('total',1000000),('personal',1000000)]:
+            check(type(b[field])==int and 1<=b[field]<=maximum)
+        check(b['personal']<=b['total'],400,'Личный лимит превышает общий')
+        check(isinstance(b['plan'],str))
+        if b['plan']:
+            plan=c.execute('SELECT price FROM plans WHERE id=?',(b['plan'],)).fetchone()
+            check(plan and 0<reduction(b['kind'],b['value'],plan[0])<plan[0],400,'Итог и скидка должны быть положительными')
+        ident=uid()
+        c.execute('INSERT INTO promotions VALUES(?,?,?,?,?,?,?,?,1)',(ident,digest(code),b['kind'],b['value'],now()+86400*b['days'],b['total'],b['personal'],b['plan']))
+    else:
+        check(set(b)=={'id','op'} and isinstance(b['id'],str))
+        ident=b['id']
+        if op=='promo-rotate':
+            changed=c.execute('UPDATE promotions SET hash=? WHERE id=? AND expires>?',(digest(code),ident,now()))
+        else:
+            check(op in ('promo-stop','promo-start'))
+            changed=c.execute('UPDATE promotions SET active=? WHERE id=? AND expires>?',(int(op=='promo-start'),ident,now()))
+        check(changed.rowcount,409,'Промокод истёк или не найден')
+    s.audit(c,op,ident)
+    return dict(id=ident,code=code) if op in ('promo-create','promo-rotate') else dict(id=ident)
+
+def reduction(kind,value,price):
+    return (price*value+50)//100 if kind=='percent' else value
+
+def estimate(s,c,user,b,plan):
+    code=b['promo']
+    check(isinstance(code,str) and re.fullmatch('[0-9a-fA-F]{24}',code),400,'Введите 24 символа промокода')
+    key=digest(code.upper())
+    row=c.execute('SELECT id FROM promotions WHERE hash=?',(key,)).fetchone()
+    p=row and available(c,row[0])
+    reason='Промокод недоступен для этого заказа'
+    check(p and (not p['plan'] or p['plan']==plan['id']),409,reason)
+    used,personal=c.execute("""SELECT count(*),count(CASE WHEN customer=? THEN 1 END)
+        FROM discounts d JOIN orders o ON o.id=d.invoice WHERE d.promo=? AND
+        (state='paid' OR (state='pending' AND deadline>?))""",(user['id'],p['id'],now())).fetchone()
+    check(used<p['total'] and personal<p['personal'],409,reason)
+    price=plan['price']
+    discount=reduction(p['kind'],p['value'],price)
+    check(0<discount<price,409,reason)
+    terms=json.dumps([user['id'],plan['id'],plan['name'],plan['days'],price,p['id'],key,discount]).encode()
+    return p['id'],dict(title=plan['name'],days=plan['days'],original=price,discount=discount,amount=price-discount,quote=hmac.digest(s.lab_key,terms,'sha256').hex())
+
 def admin(s,c,p,b):
     only_owner(p)
     op=b.get('op')
+    if isinstance(op,str) and op.startswith('promo-'):return promo_admin(s,c,b)
     if op=='configure':
         checkout=b.get('checkout');alerts=b.get('notifications')
         check(type(checkout)==type(alerts)==bool)
@@ -122,6 +184,12 @@ def admin_state(s,p,data):
     with s.db() as c:
         if p.owner:
             data['commerce']=options(c,s.lab_key)
+            if data['commerce']['lab']:
+                data['promotions']=s.list(c,"""SELECT p.id,p.kind,p.value,p.expires,p.total,p.personal,p.plan,p.active,
+                    count(CASE WHEN o.state='paid' THEN 1 END) AS used,
+                    count(CASE WHEN o.state='pending' AND o.deadline>? THEN 1 END) AS reserved
+                    FROM promotions p LEFT JOIN discounts d ON d.promo=p.id LEFT JOIN orders o ON o.id=d.invoice
+                    GROUP BY p.id ORDER BY p.rowid DESC""",(now(),))
             codes=dict(c.execute('SELECT customer,expires FROM cabinet'))
             for x in data['customers']:x['cabinet_until']=codes.get(x['id'])
         if 'finance.read' in p.scopes:
@@ -144,23 +212,32 @@ def mock_checkout(fields):
         client_reference_id=fields['client_reference_id'],amount_total=fields['line_items[0][price_data][unit_amount]'],
         currency=fields['line_items[0][price_data][currency]'],expires_at=fields['expires_at'])
 
-def order(s,c,user,b,transport=mock_checkout):
+def order(s,c,user,b,transport=mock_checkout,preview=False):
     check(options(c,s.lab_key)['checkout'],403,'Оплата недоступна')
-    check(set(b)=={'plan'} and isinstance(b['plan'],str))
+    required={'plan','promo'} if preview else {'plan','promo','quote'} if 'promo' in b else {'plan'}
+    check(set(b)==required and isinstance(b['plan'],str))
     check(user['enabled'],403,'Доступ приостановлен')
     check(not c.execute("SELECT 1 FROM orders WHERE customer=? AND state='pending'",(user['id'],)).fetchone(),409,'Сначала закройте текущий счёт')
     plan=c.execute('SELECT * FROM plans WHERE id=? AND price>0',(b['plan'],)).fetchone()
     check(plan,404,'Тариф недоступен')
+    amount=plan['price']
+    if 'promo' in b:
+        promo,q=estimate(s,c,user,b,plan)
+        if preview:return q
+        check(isinstance(b['quote'],str) and b['quote']==q['quote'],409,'Пересчитайте скидку')
+        amount=q['amount']
     ident=uid();stamp=now();deadline=stamp+3600
     fields={'mode':'payment','client_reference_id':ident,'expires_at':deadline,'line_items[0][quantity]':1,
-        'line_items[0][price_data][currency]':'rub','line_items[0][price_data][unit_amount]':plan['price'],
+        'line_items[0][price_data][currency]':'rub','line_items[0][price_data][unit_amount]':amount,
         'line_items[0][price_data][product_data][name]':plan['name'],'metadata[customer]':user['id'],'metadata[plan]':plan['id']}
     result=transport(fields)
     check(result.get('livemode') is False and result.get('mode')=='payment' and result.get('client_reference_id')==ident
-          and result.get('amount_total')==plan['price'] and result.get('currency')=='rub' and result.get('expires_at')==deadline
+          and result.get('amount_total')==amount and result.get('currency')=='rub' and result.get('expires_at')==deadline
           and re.fullmatch('cs_test_[A-Za-z0-9]+',result.get('id','')),409,'Тестовый адаптер отклонил счёт')
     c.execute("""INSERT INTO orders(id,customer,customer_name,plan,title,days,amount,currency,created,deadline,session,state)
-                 VALUES(?,?,?,?,?,?,?,?,?,?,?,'pending')""",(ident,user['id'],user['name'],plan['id'],plan['name'],plan['days'],plan['price'],'rub',stamp,deadline,result['id']))
+                 VALUES(?,?,?,?,?,?,?,?,?,?,?,'pending')""",(ident,user['id'],user['name'],plan['id'],plan['name'],plan['days'],amount,'rub',stamp,deadline,result['id']))
+    if 'promo' in b:
+        c.execute('INSERT INTO discounts VALUES(?,?,?,?)',(ident,promo,q['original'],q['discount']))
     s.audit(c,'Создан тестовый счёт',ident,'customer/'+user['id'])
     return dict(id=ident,state='pending')
 
@@ -197,7 +274,10 @@ def webhook(s,body,header):
             user=c.execute('SELECT * FROM customers WHERE id=? AND enabled=1',(x['customer'],)).fetchone()
             plan=c.execute('SELECT * FROM plans WHERE id=?',(x['plan'],)).fetchone()
             account=c.execute('SELECT 1 FROM cabinet WHERE customer=? AND expires>?',(x['customer'],stamp)).fetchone()
-            check(user and account and plan and (plan['name'],plan['price'],plan['days'])==(x['title'],x['amount'],x['days']),409,'Условия изменились')
+            rebate=c.execute('SELECT original,discount FROM discounts WHERE invoice=?',(x['id'],)).fetchone()
+            original=rebate[0] if rebate else x['amount']
+            check(not rebate or original-rebate[1]==x['amount'],409)
+            check(user and account and plan and (plan['name'],plan['price'],plan['days'])==(x['title'],original,x['days']),409,'Условия изменились')
             end=max(stamp,user['expires'])+x['days']*86400
             check(end<=4102444800,409,'Срок вне диапазона')
             state='paid'
@@ -275,8 +355,8 @@ def handle(h,path,method,s):
             c.execute('DELETE FROM cabinet_sessions WHERE digest=?',(tag,))
             headers={'Set-Cookie':'grid_client='+attrs+'; Max-Age=0'}
             result={}
-        elif method=='POST' and path=='/api/cabinet/orders':
-            result=order(s,c,user,b)
+        elif method=='POST' and path in ('/api/cabinet/orders','/api/cabinet/quote'):
+            result=order(s,c,user,b,preview=path.endswith('/quote'))
         elif method=='POST' and path=='/api/cabinet/cancel':
             check(set(b)=={'id'})
             check(c.execute("UPDATE orders SET state='cancelled' WHERE customer=? AND id=? AND state='pending'",(cid,b['id'])).rowcount,409,'Открытый счёт не найден')

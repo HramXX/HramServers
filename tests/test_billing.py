@@ -39,6 +39,88 @@ class Billing(unittest.TestCase):
             self.assertEqual(r.status,status,(path,r.status,status))
             return json.loads(data)
     def control(self,**kw):return self.call('/api/billing',kw,self.a)
+    def promo(self,**changes):
+        return self.control(**dict(dict(op='promo-create',kind='percent',value=15,days=7,total=1,personal=1,plan=''),**changes))
+    def test_discount(self):
+        p=self.promo(plan=self.p,total=2)
+        quote='/api/cabinet/quote';orders='/api/cabinet/orders'
+        b=dict(plan=self.p,promo=p['code'])
+        self.call(quote,dict(b,plan=self.alt),self.b,409)
+        q=self.call(quote,b,self.b)
+        self.assertEqual((q['original'],q['discount'],q['amount']),(35000,5250,29750))
+        b.update(quote=q['quote'])
+        self.call(orders,dict(b,amount=1),self.b,400)
+        self.call(orders,b,self.other,409)
+        ident=self.call(orders,b,self.b)['id']
+        new=self.control(op='promo-rotate',id=p['id'])
+        self.call(quote,dict(plan=self.p,promo=p['code']),self.other,409)
+        self.control(op='promo-stop',id=p['id'])
+        self.call(quote,dict(plan=self.p,promo=new['code']),self.other,409)
+        with self.s.db() as c:x=dict(c.execute('SELECT * FROM orders WHERE id=?',(ident,)).fetchone())
+        self.assertEqual(x['amount'],29750)
+        self.hook(lab_provider.event(dict(x,amount=35000)),409)
+        self.stop();self.s=server.Store(self.path,self.key);self.start()
+        e=lab_provider.event(x)
+        with concurrent.futures.ThreadPoolExecutor(2) as pool:
+            results=list(pool.map(self.hook,[e,e]))
+        self.assertEqual(sum(bool(r.get('duplicate')) for r in results),1)
+        self.control(op='promo-start',id=p['id'])
+        self.call(quote,dict(plan=self.p,promo=new['code']),self.b,409)
+        data=self.call('/api/cabinet',client=self.b)
+        self.assertEqual(data['orders'][0]['discount'],5250)
+        self.assertNotIn(p['code'],str(self.call('/api/state',client=self.a)))
+        self.assertNotIn(new['code'],str(data))
+    def test_last_slot(self):
+        p=self.promo(kind='fixed',value=9999)
+        b=dict(plan=self.alt,promo=p['code'])
+        def quoted(client):
+            q=self.call('/api/cabinet/quote',b,client)
+            self.assertEqual(q['amount'],1)
+            return dict(b,quote=q['quote'])
+        path='/api/cabinet/orders'
+        def submit(pair):
+            client,body=pair
+            req=urllib.request.Request(self.base+path,data=json.dumps(body).encode(),headers={'X-Hram-Request':'1','Content-Type':'application/json'})
+            try:
+                with client.open(req) as r:return r.status
+            except urllib.error.HTTPError as e:e.close();return e.code
+        with concurrent.futures.ThreadPoolExecutor(2) as pool:
+            codes=list(pool.map(submit,[(c,quoted(c)) for c in self.clients]))
+        self.assertEqual(sorted(codes),[200,409])
+        win,lose=[self.clients[codes.index(k)] for k in (200,409)]
+        x=self.call('/api/cabinet',client=win)['orders'][0]
+        self.call('/api/cabinet/cancel',dict(id=x['id']),win)
+        self.call(path,quoted(lose),lose)
+        with patch.object(billing,'now',return_value=server.now()+3700):
+            self.call(path,quoted(win),win)
+        with patch.object(billing,'now',return_value=server.now()+8*86400):
+            with self.s.db() as c:self.assertFalse(billing.available(c,p['id']))
+    def test_promo_failure(self):
+        p=self.promo(days=1)
+        b=dict(plan=self.p,promo=p['code'])
+        def submit(client):
+            q=self.call('/api/cabinet/quote',b,client)
+            r=self.call('/api/cabinet/orders',dict(b,quote=q['quote']),client)
+            with self.s.db() as c:return dict(c.execute('SELECT * FROM orders WHERE id=?',(r['id'],)).fetchone())
+        x=submit(self.b)
+        self.assertEqual(self.hook(lab_provider.event(x,'checkout.session.async_payment_failed'))['state'],'failed')
+        self.hook(lab_provider.event(x),409)
+        y=submit(self.other)
+        self.s.change('plans',self.p,dict(name='Month',days=30,price=35001))
+        self.hook(lab_provider.event(y),409)
+        with self.s.db() as c:
+            self.assertEqual(c.execute('SELECT amount,state FROM orders WHERE id=?',(y['id'],)).fetchone()[:],(29750,'invalidated'))
+            c.execute('UPDATE promotions SET expires=?',(server.now(),))
+        self.call('/api/cabinet/quote',b,self.b,409)
+
+    def test_promo_rules(self):
+        bad=dict(op='promo-create',kind='percent',value=100,days=1,total=1,personal=1,plan='')
+        self.call('/api/billing',bad,self.a,400)
+        key=self.call('/api/access',dict(op='issue',label='qa',days=1,scopes=['finance.read','finance.write','plans.read']),self.a)['token']
+        self.call('/api/billing',bad,status=403,headers={'Authorization':'Bearer '+key})
+        p=self.promo(kind='fixed',value=10000)
+        self.call('/api/cabinet/quote',dict(plan=self.alt,promo=p['code']),self.b,409)
+        self.assertEqual(billing.reduction('percent',50,101),51)
     def order(self,plan=None):
         k=self.call('/api/cabinet/orders',dict(plan=plan or self.p),self.b)['id']
         with self.s.db() as db:return dict(db.execute('SELECT * FROM orders WHERE id=?',(k,)).fetchone())

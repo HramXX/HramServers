@@ -30,8 +30,8 @@ async function refresh(){
  ${x.quota?'<progress max="'+Number(x.quota)+'" value="'+Number(x.used)+'"></progress>':''}
  ${x.active?'<hr><div class="row"><a href="'+esc(x.portal)+'">Настроить подключение и QR</a><button data-op="copy">Копировать ссылку подписки</button></div>':''}</section>
  <section><h2>Тарифы</h2><p>${x.options.checkout?'Тестовый стенд · без списания денег. После подтверждения тариф изменится сразу, срок добавится к оставшемуся. Расход трафика сохраняется.':'Оплата недоступна. Для смены тарифа или продления обратитесь к владельцу.'}</p>
- <div class="grid">${x.plans.map((p,i)=>`<article><strong>${esc(p.name)}</strong><b>${money(p.price)} · ${p.days} дн.</b><p>${esc(p.description)}</p>${x.enabled&&x.options.checkout&&!pending&&p.price>0?'<button class="primary" data-op="order" data-i="'+i+'">'+(p.id===x.plan?'Продлить':plan?'Сменить тариф':'Оформить')+'</button>':''}</article>`).join('')||'Тарифов пока нет'}</div></section>
- <section><h2>История счетов · тестовый режим</h2>${x.orders.map(o=>`<hr><div class="row"><strong>${esc(o.title)} · ${money(o.amount)} · ${o.days} дн.</strong><b>${esc(state[o.state]||o.state)}</b></div><small>${date(o.created)} · ${esc(o.id)}</small>
+ <div class="grid">${x.plans.map((p,i)=>`<article><strong>${esc(p.name)}</strong><b>${money(p.price)} · ${p.days} дн.</b><p>${esc(p.description)}</p>${x.enabled&&x.options.checkout&&!pending&&p.price>0?'<label>Промокод<input type="password" maxlength="24" autocomplete="off" placeholder="Необязательно"></label><button data-op="estimate" data-i="'+i+'">Рассчитать</button><p><output aria-live="polite"></output></p><button class="primary" data-op="order"  data-i="'+i+'">'+(p.id===x.plan?'Продлить':plan?'Сменить тариф':'Оформить')+'</button>':''}</article>`).join('')||'Тарифов пока нет'}</div></section>
+ <section><h2>История счетов · тестовый режим</h2>${x.orders.map(o=>`<hr><div class="row"><strong>${esc(o.title)} · ${money(o.amount)} · ${o.days} дн.</strong><b>${esc(state[o.state]||o.state)}</b></div>${o.discount?`<p>Цена ${money(o.amount+o.discount)} · Скидка ${money(o.discount)}</p>`:""}<small>${date(o.created)} · ${esc(o.id)}</small>
  ${o.until_ts?'<p>Продлено до '+date(o.until_ts)+'</p>':''}
  ${o.state==='pending'?'<p>Счёт действует до '+date(o.deadline)+'. Обновите страницу после подтверждения на стенде.</p><button data-op="cancel" data-id="'+esc(o.id)+'">Отменить счёт</button>':''}`).join('')||'Счетов пока нет'}</section>
  <section><h2>Уведомления</h2><p>Напоминания о сроке подписки и подтверждения тестовых платежей остаются в кабинете. Внешней отправки нет.</p>
@@ -50,10 +50,19 @@ main.onclick=e=>{const b=e.target.dataset;if(!b.op)return
  run(async()=>{
  if(b.op==='logout'){await api('/logout',{});return login()}
  if(b.op==='copy'){await navigator.clipboard.writeText(location.origin+data.subscription);e.target.textContent='Скопировано';return}
- if(b.op==='order'){
- const p=data.plans[b.i]
- if(!confirm('Создать тестовый счёт на '+money(p.price)+' за '+p.name+' ('+p.days+' дн.)?'))return
- await api('/orders',{plan:p.id})}
+ if(b.op==='estimate'||b.op==='order'){
+ const p=data.plans[b.i],card=e.target.closest('article'),input=card.querySelector('input'),promo=input.value.trim()
+ const body={plan:p.id}
+ if(promo||b.op==='estimate'){
+  if(!promo)throw Error('Введите промокод')
+  const q=await api('/quote',{plan:p.id,promo})
+  if(input.value.trim()!==promo)return
+  const summary=card.querySelector('output')
+  summary.textContent='Цена '+money(q.original)+' · Скидка '+money(q.discount)+' · Итого '+money(q.amount)
+  if(b.op==='estimate'||!confirm(summary.textContent+' · '+q.title+' ('+q.days+' дн.). Создать тестовый счёт?'))return
+  Object.assign(body,{promo,quote:q.quote})
+ }else if(!confirm('Создать тестовый счёт на '+money(p.price)+' за '+p.name+' ('+p.days+' дн.)?'))return
+ await api('/orders',body)}
  if(b.op==='cancel')await api('/cancel',{id:b.id})
  if(b.op==='pair'||b.op==='stop'){
  const r=await api('/chat',{op:b.op});await refresh()
@@ -63,3 +72,5 @@ main.onclick=e=>{const b=e.target.dataset;if(!b.op)return
  await refresh()
  })}
 run(refresh)
+
+main.oninput=e=>{const out=e.target.closest('article')?.querySelector('output');if(out)out.textContent=''}
